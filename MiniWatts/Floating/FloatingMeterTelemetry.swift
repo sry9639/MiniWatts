@@ -47,13 +47,11 @@ struct FloatingMeterPreview: View {
     }
 }
 
-/// One line of temperature text and nothing else: thermometer, battery
-/// temperature, SoC temperature. No frame, no capsule, no background fill —
-/// the view paints only glyphs (white normally, red once the heat alert
-/// trips) with a dark shadow for legibility, and the pixel buffer around
-/// them is fully transparent. Whether iOS composites that alpha over the
-/// app underneath is not publicly guaranteed for PiP video frames; if it
-/// does not, the text simply sits on the system's dark window instead.
+/// One line of temperature text on a solid black strip: thermometer,
+/// battery temperature, SoC temperature. White normally, red once the heat
+/// alert trips. PiP video frames are composited opaque by iOS (verified on
+/// device: transparent pixels render black), so the black is painted
+/// deliberately rather than left to the system.
 struct FloatingMeterTelemetryFrame: View {
     let data: FloatingMeterData?
     var heatAlertActive: Bool = false
@@ -66,26 +64,26 @@ struct FloatingMeterTelemetryFrame: View {
     private var unitSymbol: String { (data?.temperatureUnit ?? .celsius).symbol }
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 9) {
             Image(systemName: "thermometer.medium")
-                .font(.system(size: 42, weight: .semibold))
-            temperatureText(data?.batteryTemperature, size: 64)
+                .font(.system(size: 27, weight: .semibold))
+            temperatureText(data?.batteryTemperature, size: 44)
             Text(verbatim: "·")
-                .font(.system(size: 44, weight: .bold, design: .rounded))
+                .font(.system(size: 30, weight: .bold, design: .rounded))
             (Text(verbatim: "SoC ")
-                .font(.system(size: 38, weight: .semibold, design: .rounded))
+                .font(.system(size: 25, weight: .semibold, design: .rounded))
              + Text(verbatim: formattedTemperature(data?.socTemperature) + unitSymbol)
-                .font(.system(size: 52, weight: .bold, design: .rounded)))
+                .font(.system(size: 36, weight: .bold, design: .rounded)))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
         .foregroundStyle(textColor)
-        .shadow(color: .black.opacity(0.85), radius: 5, x: 0, y: 2)
-        .shadow(color: .black.opacity(0.55), radius: 12, x: 0, y: 0)
-        .padding(.horizontal, 28)
+        .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.clear)
+        .background(Color.black)
     }
 
     private func temperatureText(_ value: Double?, size: CGFloat) -> some View {

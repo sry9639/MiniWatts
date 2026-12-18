@@ -399,7 +399,7 @@ final class FloatingMeterController {
 /// its own, and while it stays over threshold the banner repeats at most every
 /// two minutes, in case the first one was missed mid-game.
 @Observable
-final class HeatAlertController: NSObject, UNUserNotificationCenterDelegate {
+final class HeatAlertController {
     private static let enabledKey = "heatAlertEnabled"
     private static let batteryThresholdKey = "heatAlertBatteryThreshold"
     private static let socThresholdKey = "heatAlertSoCThreshold"
@@ -435,6 +435,12 @@ final class HeatAlertController: NSObject, UNUserNotificationCenterDelegate {
 
     private var lastNotificationDate: Date?
 
+    /// Kept alive here because `UNUserNotificationCenter.delegate` is weak.
+    /// A separate nonisolated object: this controller is main-actor isolated
+    /// (the project's default), and an isolated conformance to the delegate
+    /// protocol cannot be handed to the notification center.
+    private let presentationDelegate = HeatAlertPresentationDelegate()
+
     init() {
         let defaults = UserDefaults.standard
         isEnabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
@@ -448,18 +454,10 @@ final class HeatAlertController: NSObject, UNUserNotificationCenterDelegate {
             ? min(max(soc, Self.socThresholdRange.lowerBound),
                   Self.socThresholdRange.upperBound)
             : 85
-        super.init()
         // Without a delegate, iOS swallows the banner while MiniWatts itself is
         // in front — which is exactly where the threshold gets tested.
-        UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().delegate = presentationDelegate
         refreshAuthorizationStatus()
-    }
-
-    nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        [.banner]
     }
 
     /// Asks for banner permission only — no sound, no badge — so the alert stays
@@ -548,5 +546,18 @@ final class HeatAlertController: NSObject, UNUserNotificationCenterDelegate {
 
     private static func formatted(_ celsius: Double) -> String {
         celsius.formatted(.number.precision(.fractionLength(1)).grouping(.never))
+    }
+}
+
+/// Presents the heat-alert banner even while MiniWatts itself is in front.
+/// Nonisolated and stateless, so it can be the notification center's delegate
+/// without dragging the main-actor-isolated controller into that conformance.
+nonisolated final class HeatAlertPresentationDelegate: NSObject,
+    UNUserNotificationCenterDelegate {
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner]
     }
 }

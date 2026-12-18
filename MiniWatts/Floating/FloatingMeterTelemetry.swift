@@ -87,24 +87,56 @@ struct FloatingMeterPreview: View {
                 showPower: controller.showPower,
                 showTemperatures: controller.showTemperatures,
                 layout: controller.layout,
-                temperatureSelection: controller.temperatureSelection
+                temperatureSelection: controller.temperatureSelection,
+                heatAlertActive: controller.heatAlertActive,
+                heatAlertEnabled: controller.heatAlertEnabled
             )
             .frame(width: 640, height: 360)
             .scaleEffect(scale, anchor: .topLeading)
         }
-        .background(.black)
+        .background(FloatingMeterTelemetryFrame.statusBackground(
+            heatAlertActive: controller.heatAlertActive,
+            heatAlertEnabled: controller.heatAlertEnabled))
         .environment(\.colorScheme, .dark)
     }
 }
 
-/// One 16:9 telemetry frame. Fixed dark colours are intentional: the system can
-/// float this video over any app, so there is no reliable appearance behind it.
+/// One 16:9 telemetry frame. The whole frame is one solid status colour —
+/// green while temperatures are normal, red once the heat alert trips — edge
+/// to edge, corners included. Hidden at the screen edge, only a sliver of the
+/// window stays visible, and that sliver's colour is the status readout while
+/// gaming. With heat alerting switched off the frame keeps its original dark
+/// look, so green never claims "safe" when nothing is being monitored.
 struct FloatingMeterTelemetryFrame: View {
     let data: FloatingMeterData?
     let showPower: Bool
     let showTemperatures: Bool
     let layout: FloatingMeterLayout
     let temperatureSelection: FloatingTemperatureSelection
+    /// The heat alert has tripped: solid red frame. Follows the alert's own
+    /// hysteresis, so it only returns to green once both temperatures have
+    /// cooled back through their bands.
+    var heatAlertActive: Bool = false
+    var heatAlertEnabled: Bool = true
+
+    /// Saturated on purpose: a few points of sliver at the screen edge have to
+    /// read as unmistakably green or red in peripheral vision.
+    static func statusBackground(heatAlertActive: Bool,
+                                 heatAlertEnabled: Bool) -> Color {
+        guard heatAlertEnabled else { return .black }
+        return heatAlertActive
+            ? Color(red: 0.90, green: 0.07, blue: 0.07)
+            : Color(red: 0.02, green: 0.72, blue: 0.20)
+    }
+
+    private var statusBackground: Color {
+        Self.statusBackground(heatAlertActive: heatAlertActive,
+                              heatAlertEnabled: heatAlertEnabled)
+    }
+
+    /// Secondary text on the solid status colour: `.secondary` grey washes out
+    /// on saturated green/red, white at reduced opacity stays readable.
+    private var secondaryText: Color { Color.white.opacity(0.85) }
 
     private var displaysPowerPage: Bool {
         guard showPower else { return false }
@@ -114,8 +146,12 @@ struct FloatingMeterTelemetryFrame: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.035, green: 0.055, blue: 0.09), .black],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            if heatAlertEnabled {
+                statusBackground
+            } else {
+                LinearGradient(colors: [Color(red: 0.035, green: 0.055, blue: 0.09), .black],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
             VStack(spacing: 16) {
                 header
                 if !showPower && !showTemperatures {
@@ -140,10 +176,22 @@ struct FloatingMeterTelemetryFrame: View {
         HStack(spacing: 8) {
             Image(systemName: data?.isWireless == true
                   ? "bolt.horizontal.circle.fill" : "bolt.circle.fill")
-                .foregroundStyle(.cyan)
+                .foregroundStyle(.white)
             Text(verbatim: "MINIWATTS")
                 .font(.system(size: 18, weight: .bold, design: .rounded))
                 .tracking(1.8)
+            if heatAlertActive {
+                Label {
+                    Text(verbatim: "温度预警")
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                }
+                .font(.system(size: 17, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.35), in: Capsule())
+            }
             Spacer()
             if let percent = data?.batteryPercent {
                 Label {
@@ -152,7 +200,7 @@ struct FloatingMeterTelemetryFrame: View {
                     Image(systemName: "battery.75percent")
                 }
                 .font(.system(size: 17, weight: .semibold, design: .rounded))
-                .foregroundStyle(.green)
+                .foregroundStyle(.white)
             }
         }
     }
@@ -160,16 +208,16 @@ struct FloatingMeterTelemetryFrame: View {
     private var footer: some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(data == nil ? Color.secondary : Color.green)
+                .fill(data == nil ? Color.white.opacity(0.5) : Color.white)
                 .frame(width: 8, height: 8)
             if data == nil {
                 Text("WAITING")
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryText)
             } else {
                 Text("LIVE · 1S")
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryText)
             }
             Spacer()
             systemThermalStatus
@@ -177,7 +225,7 @@ struct FloatingMeterTelemetryFrame: View {
             if let date = data?.date {
                 Text(date, format: .dateTime.hour().minute().second())
                     .font(.system(size: 13, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryText)
             }
         }
     }
@@ -189,7 +237,7 @@ struct FloatingMeterTelemetryFrame: View {
             Text(systemThermalTitle)
         }
         .font(.system(size: 13, weight: .semibold, design: .rounded))
-        .foregroundStyle(systemThermalColor)
+        .foregroundStyle(.white)
         .lineLimit(1)
     }
 
@@ -197,7 +245,7 @@ struct FloatingMeterTelemetryFrame: View {
         VStack(spacing: 12) {
             Image(systemName: "rectangle.slash")
                 .font(.system(size: 40, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryText)
             Text("Select content in Settings")
                 .font(.system(size: 24, weight: .semibold, design: .rounded))
         }
@@ -222,7 +270,7 @@ struct FloatingMeterTelemetryFrame: View {
         VStack(alignment: compact ? .leading : .center, spacing: 8) {
             Label(powerTitle, systemImage: "bolt.fill")
                 .font(.system(size: compact ? 17 : 21, weight: .semibold, design: .rounded))
-                .foregroundStyle(.cyan)
+                .foregroundStyle(.white)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(verbatim: formatted(data?.watts))
                     .font(.system(size: compact ? 62 : 94, weight: .bold, design: .rounded))
@@ -230,11 +278,11 @@ struct FloatingMeterTelemetryFrame: View {
                     .minimumScaleFactor(0.7)
                 Text(verbatim: "W")
                     .font(.system(size: compact ? 22 : 30, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryText)
             }
             powerCaption
                 .font(.system(size: 15, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryText)
                 .lineLimit(1)
         }
     }
@@ -243,7 +291,7 @@ struct FloatingMeterTelemetryFrame: View {
         VStack(spacing: 12) {
             Label("Component temperatures", systemImage: "thermometer.medium")
                 .font(.system(size: 19, weight: .semibold, design: .rounded))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.white)
             temperatureContent(compact: false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -304,20 +352,20 @@ struct FloatingMeterTelemetryFrame: View {
                 // A wide, short cell: the icon sits beside its title, not above it.
                 Label {
                     Text(title)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryText)
                 } icon: {
                     Image(systemName: symbol)
-                        .foregroundStyle(temperatureColor(value))
+                        .foregroundStyle(.white)
                 }
                 .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .lineLimit(1)
             } else {
                 Image(systemName: symbol)
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(temperatureColor(value))
+                    .foregroundStyle(.white)
                 Text(title)
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryText)
                     .lineLimit(1)
             }
             // A single concatenated Text keeps the decimal and degree sign on one
@@ -326,7 +374,7 @@ struct FloatingMeterTelemetryFrame: View {
                 .font(.system(size: compact ? 34 : 29, weight: .bold, design: .rounded))
              + Text(verbatim: "°")
                 .font(.system(size: compact ? 16 : 14, weight: .semibold, design: .rounded))
-                .foregroundColor(.secondary))
+                .foregroundColor(secondaryText))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
@@ -334,17 +382,17 @@ struct FloatingMeterTelemetryFrame: View {
                 .frame(maxWidth: .infinity)
             Text(verbatim: detail ?? " ")
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryText)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
         }
         .padding(.vertical, compact ? 8 : 12)
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 14))
+        .background(Color.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 14))
         .overlay {
             RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
         }
     }
 
@@ -356,7 +404,7 @@ struct FloatingMeterTelemetryFrame: View {
         VStack(spacing: compact ? 8 : 10) {
             Label(title, systemImage: symbol)
                 .font(.system(size: compact ? 17 : 20, weight: .semibold, design: .rounded))
-                .foregroundStyle(temperatureColor(value))
+                .foregroundStyle(.white)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(verbatim: formattedTemperature(value))
                     .font(.system(size: compact ? 62 : 88, weight: .bold, design: .rounded))
@@ -364,19 +412,19 @@ struct FloatingMeterTelemetryFrame: View {
                     .minimumScaleFactor(0.7)
                 Text(verbatim: (data?.temperatureUnit ?? .celsius).symbol)
                     .font(.system(size: compact ? 19 : 26, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryText)
             }
             if let detail {
                 Text(verbatim: detail)
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 12)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
+        .background(Color.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 16))
     }
 
     /// Unplugged, the figure is what the battery supplies, not charging power.
@@ -404,9 +452,6 @@ struct FloatingMeterTelemetryFrame: View {
         formatted(celsius.map { (data?.temperatureUnit ?? .celsius).value(fromCelsius: $0) })
     }
 
-    private func temperatureColor(_ value: Double?) -> Color {
-        value.map(Color.mwTemperature) ?? .secondary
-    }
 
     private var systemThermalTitle: LocalizedStringKey {
         switch data?.systemThermalState {
@@ -428,15 +473,6 @@ struct FloatingMeterTelemetryFrame: View {
         }
     }
 
-    private var systemThermalColor: Color {
-        switch data?.systemThermalState {
-        case .nominal: return .green
-        case .fair: return .yellow
-        case .serious: return .orange
-        case .critical: return .red
-        case nil: return .secondary
-        }
-    }
 }
 
 /// Holds the layer Picture in Picture draws from.

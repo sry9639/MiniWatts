@@ -26,7 +26,8 @@ struct SettingsView: View {
                                       temperatureSelection: $floatingMeter.temperatureSelection)
                         heatAlertPanel(enabled: $heatAlert.isEnabled,
                                        batteryThreshold: $heatAlert.batteryThreshold,
-                                       socThreshold: $heatAlert.socThreshold)
+                                       socThreshold: $heatAlert.socThreshold,
+                                       narrowStrip: $floatingMeter.narrowStripMode)
                         capacityPanel(capacity: $monitor.configuredBatteryWattHours)
                         devicePanel
                         aboutPanel
@@ -156,7 +157,10 @@ struct SettingsView: View {
         Panel("Floating meter", systemImage: "pip") {
             VStack(alignment: .leading, spacing: 12) {
                 FloatingMeterPreview(controller: floatingMeter)
-                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .aspectRatio(floatingMeter.frameSize.width
+                                 / floatingMeter.frameSize.height,
+                                 contentMode: .fit)
+                    .frame(maxHeight: floatingMeter.narrowStripMode ? 340 : nil)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -266,7 +270,8 @@ struct SettingsView: View {
     /// top-center of the screen instead of a window over the game.
     private func heatAlertPanel(enabled: Binding<Bool>,
                                 batteryThreshold: Binding<Double>,
-                                socThreshold: Binding<Double>) -> some View {
+                                socThreshold: Binding<Double>,
+                                narrowStrip: Binding<Bool>) -> some View {
         Panel("发热提醒", systemImage: "thermometer.high") {
             VStack(alignment: .leading, spacing: 12) {
                 Toggle(isOn: enabled) {
@@ -300,6 +305,18 @@ struct SettingsView: View {
                                 .monospacedDigit()
                         }
                     }
+
+                    Toggle(isOn: narrowStrip) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: "窄条模式")
+                                .font(.system(size: 14, weight: .medium))
+                            Text(verbatim: "悬浮窗变成竖长条贴在横屏边缘，整条绿色正常、红色预警。切换后重新打开悬浮窗生效。")
+                                .font(.caption)
+                                .foregroundStyle(Color.mwMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(.mwAccent)
 
                     if heatAlert.authorizationStatus == .denied {
                         EmptyNote(text: "通知权限已被拒绝，预警横幅弹不出来。请到系统「设置 → 通知 → MiniWatts」里允许通知。",

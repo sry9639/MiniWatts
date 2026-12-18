@@ -9,7 +9,6 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var monitor = monitor
-        @Bindable var floatingMeter = floatingMeter
         @Bindable var heatAlert = heatAlert
         NavigationStack {
             ZStack {

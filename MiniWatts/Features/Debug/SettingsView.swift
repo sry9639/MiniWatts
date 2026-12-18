@@ -20,14 +20,11 @@ struct SettingsView: View {
                         unitsPanel(temperature: $monitor.temperatureUnitSetting)
                         glancesPanel(liveActivity: $monitor.showsLiveActivityWhileCharging,
                                      metric: $monitor.liveActivityMetric)
-                        floatingPanel(showPower: $floatingMeter.showPower,
-                                      showTemperatures: $floatingMeter.showTemperatures,
-                                      layout: $floatingMeter.layout,
-                                      temperatureSelection: $floatingMeter.temperatureSelection)
+                        floatingPanel()
                         heatAlertPanel(enabled: $heatAlert.isEnabled,
                                        batteryThreshold: $heatAlert.batteryThreshold,
                                        socThreshold: $heatAlert.socThreshold,
-                                       narrowStrip: $floatingMeter.narrowStripMode)
+                                       banner: $heatAlert.bannerEnabled)
                         capacityPanel(capacity: $monitor.configuredBatteryWattHours)
                         devicePanel
                         aboutPanel
@@ -53,9 +50,6 @@ struct SettingsView: View {
                 WidgetCenter.shared.reloadAllTimelines()
             }
             .onAppear { heatAlert.refreshAuthorizationStatus() }
-            .onChange(of: heatAlert.isEnabled) { _, enabled in
-                if enabled { heatAlert.requestAuthorization() }
-            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Done") { dismiss() }.tint(.mwAccent)
@@ -148,59 +142,18 @@ struct SettingsView: View {
     /// The one surface that can show a number that moves while the app is off
     /// screen. Manual on purpose: it is a window over everything else, it keeps the
     /// app running, and none of that should happen because a charger was plugged in.
-    private func floatingPanel(
-        showPower: Binding<Bool>,
-        showTemperatures: Binding<Bool>,
-        layout: Binding<FloatingMeterLayout>,
-        temperatureSelection: Binding<FloatingTemperatureSelection>
-    ) -> some View {
+    private func floatingPanel() -> some View {
         Panel("Floating meter", systemImage: "pip") {
             VStack(alignment: .leading, spacing: 12) {
                 FloatingMeterPreview(controller: floatingMeter)
                     .aspectRatio(floatingMeter.frameSize.width
                                  / floatingMeter.frameSize.height,
                                  contentMode: .fit)
-                    .frame(maxHeight: floatingMeter.narrowStripMode ? 340 : nil)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(Color.mwCardStroke, lineWidth: 1)
                     }
-
-                Toggle("Charging power", isOn: showPower)
-                    .tint(.mwAccent)
-                Toggle("Component temperatures", isOn: showTemperatures)
-                    .tint(.mwAccent)
-
-                if showTemperatures.wrappedValue {
-                    HStack {
-                        Text("Temperature display")
-                            .font(.subheadline)
-                        Spacer()
-                        Picker("Temperature display", selection: temperatureSelection) {
-                            Text("All components").tag(FloatingTemperatureSelection.all)
-                            Text("SoC temperature").tag(FloatingTemperatureSelection.soc)
-                            Text("Battery temperature").tag(FloatingTemperatureSelection.battery)
-                            Text("Charger temperature").tag(FloatingTemperatureSelection.charger)
-                            Text("Hottest component").tag(FloatingTemperatureSelection.hottest)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                    }
-                }
-
-                if showPower.wrappedValue && showTemperatures.wrappedValue {
-                    Picker("Layout", selection: layout) {
-                        Text("Together").tag(FloatingMeterLayout.together)
-                        Text("Separate pages").tag(FloatingMeterLayout.separatePages)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                if !showPower.wrappedValue && !showTemperatures.wrappedValue {
-                    EmptyNote(text: "Select at least one item to display.",
-                              systemImage: "exclamationmark.circle")
-                }
 
                 switch floatingMeter.status {
                 case .unsupported:
@@ -214,9 +167,11 @@ struct SettingsView: View {
                         if floatingMeter.isRunning {
                             floatingMeter.stop()
                         } else {
-                            // The heat alert's banner needs notification permission;
-                            // ask as the meter opens, not mid-game.
-                            if heatAlert.isEnabled { heatAlert.requestAuthorization() }
+                            // Only the opt-in banner needs notification
+                            // permission; ask as the meter opens, not mid-game.
+                            if heatAlert.isEnabled && heatAlert.bannerEnabled {
+                                heatAlert.requestAuthorization()
+                            }
                             floatingMeter.start()
                         }
                     } label: {
@@ -243,15 +198,11 @@ struct SettingsView: View {
                               || (!floatingMeter.isRunning && !floatingMeter.hasSelectedContent))
                 }
 
-                Text("Puts the reading in a floating window that stays on top of other apps and keeps updating once a second. It is the only place iOS lets an app keep a number moving while it is off screen: a widget is refreshed a few times an hour, and the Lock Screen activity only moves while MiniWatts itself is running.")
+                Text(verbatim: "悬浮窗只有一行温度字：电池温度和 SoC 温度，没有框、没有背景，位置随便拖，捏合可以缩小，每秒更新。正常白字，温度达到预警值变红。")
                     .font(.caption)
                     .foregroundStyle(Color.mwMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Choose all temperatures or one component; the iOS system thermal state is always shown. Together shows power and temperatures at the same time; Separate pages alternates between them every four seconds.")
-                    .font(.caption)
-                    .foregroundStyle(Color.mwMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("While the window is open MiniWatts keeps running, so it also records the charge with the screen locked — and it draws more power than being suspended. Close the window when you are done with it. No sound is ever played; the window uses the same system feature as a video playing in the corner, which is why the app declares audio playback at all.")
+                Text(verbatim: "完全推到左右边缘藏起来后，只剩 iOS 系统的黑色小箭头标签，那个标签改不了样子、看不到温度和红字，所以露着用。悬浮窗开着时软件会持续运行、更耗电，用完记得关。")
                     .font(.caption)
                     .foregroundStyle(Color.mwMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -265,13 +216,12 @@ struct SettingsView: View {
         }
     }
 
-    /// The landscape-gaming alert: the floating meter stays hidden at the screen
-    /// edge, and crossing a threshold puts a small silent banner at the
-    /// top-center of the screen instead of a window over the game.
+    /// The landscape-gaming alert: the floating temperature text turns red
+    /// over threshold; the banner is opt-in and off by default.
     private func heatAlertPanel(enabled: Binding<Bool>,
                                 batteryThreshold: Binding<Double>,
                                 socThreshold: Binding<Double>,
-                                narrowStrip: Binding<Bool>) -> some View {
+                                banner: Binding<Bool>) -> some View {
         Panel("发热提醒", systemImage: "thermometer.high") {
             VStack(alignment: .leading, spacing: 12) {
                 Toggle(isOn: enabled) {
@@ -306,11 +256,11 @@ struct SettingsView: View {
                         }
                     }
 
-                    Toggle(isOn: narrowStrip) {
+                    Toggle(isOn: banner) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: "窄条模式")
+                            Text(verbatim: "顶部横幅提醒")
                                 .font(.system(size: 14, weight: .medium))
-                            Text(verbatim: "悬浮窗变成竖长条贴在横屏边缘，整条绿色正常、红色预警。切换后重新打开悬浮窗生效。")
+                            Text(verbatim: "默认关，只靠温度字变红。打开后超温时屏幕上方还会弹一个无声小提示。")
                                 .font(.caption)
                                 .foregroundStyle(Color.mwMuted)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -318,16 +268,16 @@ struct SettingsView: View {
                     }
                     .tint(.mwAccent)
 
-                    if heatAlert.authorizationStatus == .denied {
-                        EmptyNote(text: "通知权限已被拒绝，预警横幅弹不出来。请到系统「设置 → 通知 → MiniWatts」里允许通知。",
+                    if banner.wrappedValue && heatAlert.authorizationStatus == .denied {
+                        EmptyNote(text: "通知权限已被拒绝，横幅弹不出来。请到系统「设置 → 通知 → MiniWatts」里允许通知。红字提醒不受影响。",
                                   systemImage: "bell.slash")
-                    } else if heatAlert.authorizationStatus == .notDetermined {
-                        EmptyNote(text: "尚未允许通知。打开悬浮窗时会请求权限，请选择允许，否则预警横幅弹不出来。",
+                    } else if banner.wrappedValue && heatAlert.authorizationStatus == .notDetermined {
+                        EmptyNote(text: "尚未允许通知。打开悬浮窗时会请求权限，请选择允许，否则横幅弹不出来。红字提醒不受影响。",
                                   systemImage: "bell")
                     }
                 }
 
-                Text(verbatim: "悬浮窗开着时（可以藏到屏幕边缘），电池或 SoC 温度达到预警值，屏幕上方中间会弹出一个小提示，无声、不震动，几秒后自动消失，不挡游戏画面。温度不降下来，每 2 分钟再提醒一次；降回安全温度后才重新待命。")
+                Text(verbatim: "悬浮窗开着并露在画面里时，电池或 SoC 温度达到预警值，温度字会变红；降回安全温度后变回白字。完全藏起后是系统黑箭头标签，看不到红字。")
                     .font(.caption)
                     .foregroundStyle(Color.mwMuted)
                     .fixedSize(horizontal: false, vertical: true)

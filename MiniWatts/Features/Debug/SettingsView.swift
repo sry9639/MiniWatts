@@ -23,8 +23,7 @@ struct SettingsView: View {
                         floatingPanel()
                         heatAlertPanel(enabled: $heatAlert.isEnabled,
                                        batteryThreshold: $heatAlert.batteryThreshold,
-                                       socThreshold: $heatAlert.socThreshold,
-                                       banner: $heatAlert.bannerEnabled)
+                                       socThreshold: $heatAlert.socThreshold)
                         capacityPanel(capacity: $monitor.configuredBatteryWattHours)
                         devicePanel
                         aboutPanel
@@ -49,7 +48,6 @@ struct SettingsView: View {
             .onChange(of: monitor.temperatureUnitSetting) {
                 WidgetCenter.shared.reloadAllTimelines()
             }
-            .onAppear { heatAlert.refreshAuthorizationStatus() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Done") { dismiss() }.tint(.mwAccent)
@@ -167,11 +165,6 @@ struct SettingsView: View {
                         if floatingMeter.isRunning {
                             floatingMeter.stop()
                         } else {
-                            // Only the opt-in banner needs notification
-                            // permission; ask as the meter opens, not mid-game.
-                            if heatAlert.isEnabled && heatAlert.bannerEnabled {
-                                heatAlert.requestAuthorization()
-                            }
                             floatingMeter.start()
                         }
                     } label: {
@@ -217,11 +210,10 @@ struct SettingsView: View {
     }
 
     /// The landscape-gaming alert: the floating temperature text turns red
-    /// over threshold; the banner is opt-in and off by default.
+    /// over threshold. That is the only alert — no banner.
     private func heatAlertPanel(enabled: Binding<Bool>,
                                 batteryThreshold: Binding<Double>,
-                                socThreshold: Binding<Double>,
-                                banner: Binding<Bool>) -> some View {
+                                socThreshold: Binding<Double>) -> some View {
         Panel("发热提醒", systemImage: "thermometer.high") {
             VStack(alignment: .leading, spacing: 12) {
                 Toggle(isOn: enabled) {
@@ -256,25 +248,6 @@ struct SettingsView: View {
                         }
                     }
 
-                    Toggle(isOn: banner) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: "顶部横幅提醒")
-                                .font(.system(size: 14, weight: .medium))
-                            Text(verbatim: "默认关，只靠温度字变红。打开后超温时屏幕上方还会弹一个无声小提示。")
-                                .font(.caption)
-                                .foregroundStyle(Color.mwMuted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .tint(.mwAccent)
-
-                    if banner.wrappedValue && heatAlert.authorizationStatus == .denied {
-                        EmptyNote(text: "通知权限已被拒绝，横幅弹不出来。请到系统「设置 → 通知 → MiniWatts」里允许通知。红字提醒不受影响。",
-                                  systemImage: "bell.slash")
-                    } else if banner.wrappedValue && heatAlert.authorizationStatus == .notDetermined {
-                        EmptyNote(text: "尚未允许通知。打开悬浮窗时会请求权限，请选择允许，否则横幅弹不出来。红字提醒不受影响。",
-                                  systemImage: "bell")
-                    }
                 }
 
                 Text(verbatim: "悬浮窗开着并露在画面里时，电池或 SoC 温度达到预警值，温度字会变红；降回安全温度后变回白字。完全藏起后是系统黑箭头标签，看不到红字。")

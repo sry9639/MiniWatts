@@ -4,11 +4,12 @@ import WidgetKit
 struct SettingsView: View {
     @Environment(PowerMonitor.self) private var monitor
     @Environment(FloatingMeterController.self) private var floatingMeter
+    @Environment(HeatAlertController.self) private var heatAlert
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         @Bindable var monitor = monitor
-        @Bindable var floatingMeter = floatingMeter
+        @Bindable var heatAlert = heatAlert
         NavigationStack {
             ZStack {
                 Backdrop(glow: .mwAccent, glowIntensity: 0.6)
@@ -18,10 +19,10 @@ struct SettingsView: View {
                         unitsPanel(temperature: $monitor.temperatureUnitSetting)
                         glancesPanel(liveActivity: $monitor.showsLiveActivityWhileCharging,
                                      metric: $monitor.liveActivityMetric)
-                        floatingPanel(showPower: $floatingMeter.showPower,
-                                      showTemperatures: $floatingMeter.showTemperatures,
-                                      layout: $floatingMeter.layout,
-                                      temperatureSelection: $floatingMeter.temperatureSelection)
+                        floatingPanel()
+                        heatAlertPanel(enabled: $heatAlert.isEnabled,
+                                       batteryThreshold: $heatAlert.batteryThreshold,
+                                       socThreshold: $heatAlert.socThreshold)
                         capacityPanel(capacity: $monitor.configuredBatteryWattHours)
                         devicePanel
                         aboutPanel
@@ -138,56 +139,18 @@ struct SettingsView: View {
     /// The one surface that can show a number that moves while the app is off
     /// screen. Manual on purpose: it is a window over everything else, it keeps the
     /// app running, and none of that should happen because a charger was plugged in.
-    private func floatingPanel(
-        showPower: Binding<Bool>,
-        showTemperatures: Binding<Bool>,
-        layout: Binding<FloatingMeterLayout>,
-        temperatureSelection: Binding<FloatingTemperatureSelection>
-    ) -> some View {
+    private func floatingPanel() -> some View {
         Panel("Floating meter", systemImage: "pip") {
             VStack(alignment: .leading, spacing: 12) {
                 FloatingMeterPreview(controller: floatingMeter)
-                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .aspectRatio(floatingMeter.frameSize.width
+                                 / floatingMeter.frameSize.height,
+                                 contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(Color.mwCardStroke, lineWidth: 1)
                     }
-
-                Toggle("Charging power", isOn: showPower)
-                    .tint(.mwAccent)
-                Toggle("Component temperatures", isOn: showTemperatures)
-                    .tint(.mwAccent)
-
-                if showTemperatures.wrappedValue {
-                    HStack {
-                        Text("Temperature display")
-                            .font(.subheadline)
-                        Spacer()
-                        Picker("Temperature display", selection: temperatureSelection) {
-                            Text("All components").tag(FloatingTemperatureSelection.all)
-                            Text("SoC temperature").tag(FloatingTemperatureSelection.soc)
-                            Text("Battery temperature").tag(FloatingTemperatureSelection.battery)
-                            Text("Charger temperature").tag(FloatingTemperatureSelection.charger)
-                            Text("Hottest component").tag(FloatingTemperatureSelection.hottest)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                    }
-                }
-
-                if showPower.wrappedValue && showTemperatures.wrappedValue {
-                    Picker("Layout", selection: layout) {
-                        Text("Together").tag(FloatingMeterLayout.together)
-                        Text("Separate pages").tag(FloatingMeterLayout.separatePages)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                if !showPower.wrappedValue && !showTemperatures.wrappedValue {
-                    EmptyNote(text: "Select at least one item to display.",
-                              systemImage: "exclamationmark.circle")
-                }
 
                 switch floatingMeter.status {
                 case .unsupported:
@@ -198,7 +161,11 @@ struct SettingsView: View {
                                   systemImage: "clock")
                     }
                     Button {
-                        floatingMeter.isRunning ? floatingMeter.stop() : floatingMeter.start()
+                        if floatingMeter.isRunning {
+                            floatingMeter.stop()
+                        } else {
+                            floatingMeter.start()
+                        }
                     } label: {
                         HStack(spacing: 7) {
                             Image(systemName: floatingMeter.isRunning ? "stop.fill" : "pip.enter")
@@ -223,15 +190,11 @@ struct SettingsView: View {
                               || (!floatingMeter.isRunning && !floatingMeter.hasSelectedContent))
                 }
 
-                Text("Puts the reading in a floating window that stays on top of other apps and keeps updating once a second. It is the only place iOS lets an app keep a number moving while it is off screen: a widget is refreshed a few times an hour, and the Lock Screen activity only moves while MiniWatts itself is running.")
+                Text(verbatim: "悬浮窗只有一行温度字：电池温度和 SoC 温度，没有框、没有背景，位置随便拖，捏合可以缩小，每秒更新。正常白字，温度达到预警值变红。")
                     .font(.caption)
                     .foregroundStyle(Color.mwMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Choose all temperatures or one component; the iOS system thermal state is always shown. Together shows power and temperatures at the same time; Separate pages alternates between them every four seconds.")
-                    .font(.caption)
-                    .foregroundStyle(Color.mwMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("While the window is open MiniWatts keeps running, so it also records the charge with the screen locked — and it draws more power than being suspended. Close the window when you are done with it. No sound is ever played; the window uses the same system feature as a video playing in the corner, which is why the app declares audio playback at all.")
+                Text(verbatim: "完全推到左右边缘藏起来后，只剩 iOS 系统的黑色小箭头标签，那个标签改不了样子、看不到温度和红字，所以露着用。悬浮窗开着时软件会持续运行、更耗电，用完记得关。")
                     .font(.caption)
                     .foregroundStyle(Color.mwMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -241,6 +204,55 @@ struct SettingsView: View {
                         .foregroundStyle(Color.mwDanger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+        }
+    }
+
+    /// The landscape-gaming alert: the floating temperature text turns red
+    /// over threshold. That is the only alert — no banner.
+    private func heatAlertPanel(enabled: Binding<Bool>,
+                                batteryThreshold: Binding<Double>,
+                                socThreshold: Binding<Double>) -> some View {
+        Panel("发热提醒", systemImage: "thermometer.high") {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle(isOn: enabled) {
+                    Text(verbatim: "温度达到预警值时提醒")
+                        .font(.system(size: 14, weight: .medium))
+                }
+                .tint(.mwAccent)
+
+                if enabled.wrappedValue {
+                    Stepper(value: batteryThreshold,
+                            in: HeatAlertController.batteryThresholdRange,
+                            step: 1) {
+                        HStack {
+                            Text(verbatim: "电池温度预警")
+                                .font(.subheadline)
+                            Spacer()
+                            Text(verbatim: "\(Int(batteryThreshold.wrappedValue))°C")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                        }
+                    }
+                    Stepper(value: socThreshold,
+                            in: HeatAlertController.socThresholdRange,
+                            step: 1) {
+                        HStack {
+                            Text(verbatim: "SoC 温度预警")
+                                .font(.subheadline)
+                            Spacer()
+                            Text(verbatim: "\(Int(socThreshold.wrappedValue))°C")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                        }
+                    }
+
+                }
+
+                Text(verbatim: "悬浮窗开着并露在画面里时，电池或 SoC 温度达到预警值，温度字会变红；降回安全温度后变回白字。完全藏起后是系统黑箭头标签，看不到红字。")
+                    .font(.caption)
+                    .foregroundStyle(Color.mwMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

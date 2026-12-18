@@ -21,70 +21,37 @@ import SwiftUI
 /// the app, and Settings — where the button lives — is a sheet that comes and goes.
 @Observable
 final class FloatingMeterController {
-    private static let showPowerKey = "floatingMeterShowPower"
-    private static let showTemperaturesKey = "floatingMeterShowTemperatures"
-    private static let layoutKey = "floatingMeterLayout"
-    private static let temperatureSelectionKey = "floatingMeterTemperatureSelection"
-
     enum Status: Equatable {
-        /// No PiP on this device.
         case unsupported
         case idle
-        /// The system will not open a window yet — usually because no frame has been
-        /// painted into the layer.
         case notReady
         case starting
         case running
-        /// The system refused. The message is AVKit's, and is shown as raw detail.
         case failed(String)
     }
 
     private(set) var status: Status
-    /// The system will only open a window once the layer has painted a frame and is
-    /// on screen, so the button waits for this.
     private(set) var isReady = false
-
-    var showPower: Bool {
-        didSet {
-            UserDefaults.standard.set(showPower, forKey: Self.showPowerKey)
-            renderLatest()
-        }
-    }
-
-    var showTemperatures: Bool {
-        didSet {
-            UserDefaults.standard.set(showTemperatures, forKey: Self.showTemperaturesKey)
-            renderLatest()
-        }
-    }
-
-    var layout: FloatingMeterLayout {
-        didSet {
-            UserDefaults.standard.set(layout.rawValue, forKey: Self.layoutKey)
-            renderLatest()
-        }
-    }
-
-    var temperatureSelection: FloatingTemperatureSelection {
-        didSet {
-            UserDefaults.standard.set(temperatureSelection.rawValue,
-                                      forKey: Self.temperatureSelectionKey)
-            renderLatest()
-        }
-    }
-
     private(set) var latestData: FloatingMeterData?
+    /// Whether the heat alert is currently tripped, so the frame can turn red
+    /// when the window is pulled back out from the screen edge.
+    private(set) var heatAlertActive = false
+    /// Whether heat alerting is switched on at all. Off means the frame keeps
+    /// its original dark look instead of claiming green = safe.
+    private(set) var heatAlertEnabled = true
 
     var isRunning: Bool { status == .running || status == .starting }
-    var hasSelectedContent: Bool { showPower || showTemperatures }
+    var hasSelectedContent: Bool { true }
 
     /// The layer PiP draws from, hosted off screen by `RootView`.
     let layer = AVSampleBufferDisplayLayer()
 
-    /// PiP takes the frame's own dimensions as its aspect ratio. Rendering directly
-    /// at 640×360 also gives the four compact temperature columns enough layout
-    /// room to keep decimal values on one line.
-    private static let frameSize = CGSize(width: 640, height: 360)
+    /// PiP takes the frame's own dimensions as its aspect ratio, and the
+    /// system's minimum window height is what sets the smallest width: at
+    /// 640×150 (4.27:1) that minimum stretched the strip to half the screen.
+    /// 400×140 (2.86:1) keeps one line of text readable while the pinched
+    /// window lands roughly a third narrower.
+    var frameSize: CGSize { CGSize(width: 400, height: 140) }
 
     private var controller: AVPictureInPictureController?
     private var proxy: Proxy?
@@ -94,15 +61,10 @@ final class FloatingMeterController {
     private var hasPainted = false
 
     init() {
-        let defaults = UserDefaults.standard
-        showPower = defaults.object(forKey: Self.showPowerKey) as? Bool ?? true
-        showTemperatures = defaults.object(forKey: Self.showTemperaturesKey) as? Bool ?? true
-        layout = defaults.string(forKey: Self.layoutKey)
-            .flatMap(FloatingMeterLayout.init(rawValue:)) ?? .together
-        temperatureSelection = defaults.string(forKey: Self.temperatureSelectionKey)
-            .flatMap(FloatingTemperatureSelection.init(rawValue:)) ?? .all
         status = AVPictureInPictureController.isPictureInPictureSupported() ? .idle : .unsupported
         layer.videoGravity = .resizeAspect
+        layer.isOpaque = true
+        layer.backgroundColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
     }
 
     // MARK: Frames
@@ -122,11 +84,13 @@ final class FloatingMeterController {
     /// latter was tried first and never came true on a device while the window was
     /// closed, so the frames kept coming exactly as before.
     func render(snapshot: PowerSnapshot,
-                thermalState: ProcessInfo.ThermalState,
-                temperatureUnit: TemperatureDisplayUnit) {
+                temperatureUnit: TemperatureDisplayUnit,
+                heatAlertActive: Bool = false,
+                heatAlertEnabled: Bool = true) {
         guard status != .unsupported else { return }
+        self.heatAlertActive = heatAlertActive
+        self.heatAlertEnabled = heatAlertEnabled
         latestData = FloatingMeterData(snapshot: snapshot,
-                                       thermalState: thermalState,
                                        temperatureUnit: temperatureUnit)
         guard isRunning || !hasPainted else { return }
         // The tick is already once a second; this only guards against a burst.
@@ -237,12 +201,10 @@ final class FloatingMeterController {
     private func makeSample() -> CMSampleBuffer? {
         let renderer = ImageRenderer(content: FloatingMeterTelemetryFrame(
             data: latestData,
-            showPower: showPower,
-            showTemperatures: showTemperatures,
-            layout: layout,
-            temperatureSelection: temperatureSelection
+            heatAlertActive: heatAlertActive,
+            heatAlertEnabled: heatAlertEnabled
         )
-        .frame(width: Self.frameSize.width, height: Self.frameSize.height)
+        .frame(width: frameSize.width, height: frameSize.height)
         .environment(\.colorScheme, .dark)
         .environment(\.locale, .current))
         renderer.scale = 1
@@ -262,8 +224,9 @@ final class FloatingMeterController {
                               bitsPerComponent: 8,
                               bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
                               space: CGColorSpaceCreateDeviceRGB(),
-                              bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
+                              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
                                   | CGBitmapInfo.byteOrder32Little.rawValue)
+        drawn?.clear(CGRect(origin: .zero, size: pixels))
         drawn?.draw(image, in: CGRect(origin: .zero, size: pixels))
         CVPixelBufferUnlockBaseAddress(buffer, [])
         guard drawn != nil else { return nil }
@@ -370,5 +333,94 @@ final class FloatingMeterController {
         nonisolated func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(_ controller: AVPictureInPictureController) -> Bool {
             false
         }
+    }
+}
+
+/// Heat alert for landscape gaming: while the floating meter is running and
+/// sampling once a second, watch the battery and SoC temperatures. Crossing a
+/// threshold turns the floating text red — that is the only alert. No banner,
+/// no sound, no vibration.
+///
+/// Hysteresis keeps it from flickering: once tripped, it re-arms only after
+/// the battery falls 2 °C below its threshold and the SoC 5 °C below its own.
+@Observable
+final class HeatAlertController {
+    private static let enabledKey = "heatAlertEnabled"
+    private static let batteryThresholdKey = "heatAlertBatteryThreshold"
+    private static let socThresholdKey = "heatAlertSoCThreshold"
+    private static let batteryHysteresis: Double = 2
+    private static let socHysteresis: Double = 5
+
+    static let batteryThresholdRange: ClosedRange<Double> = 35...45
+    static let socThresholdRange: ClosedRange<Double> = 70...100
+
+    var isEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(isEnabled, forKey: Self.enabledKey)
+            if !isEnabled { reset() }
+        }
+    }
+
+    /// Warning thresholds in Celsius, whatever scale the readings are written in.
+    var batteryThreshold: Double {
+        didSet { UserDefaults.standard.set(batteryThreshold, forKey: Self.batteryThresholdKey) }
+    }
+
+    var socThreshold: Double {
+        didSet { UserDefaults.standard.set(socThreshold, forKey: Self.socThresholdKey) }
+    }
+
+
+    /// True from the moment a threshold is crossed until both temperatures have
+    /// fallen back through their hysteresis bands. Drives the floating text
+    /// turning red, so it never flickers at the boundary.
+    private(set) var isAlerting = false
+
+
+    init() {
+        let defaults = UserDefaults.standard
+        isEnabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
+        let battery = defaults.double(forKey: Self.batteryThresholdKey)
+        batteryThreshold = battery > 0
+            ? min(max(battery, Self.batteryThresholdRange.lowerBound),
+                  Self.batteryThresholdRange.upperBound)
+            : 40
+        let soc = defaults.double(forKey: Self.socThresholdKey)
+        socThreshold = soc > 0
+            ? min(max(soc, Self.socThresholdRange.lowerBound),
+                  Self.socThresholdRange.upperBound)
+            : 85
+    }
+
+    /// One tick's reading. Only while the floating meter is running: that is the
+    /// gaming case, and it is also the only time the tick survives off screen.
+    func evaluate(_ snapshot: PowerSnapshot, isFloatingMeterRunning: Bool) {
+        guard isEnabled, isFloatingMeterRunning else {
+            if !isEnabled { reset() }
+            return
+        }
+
+        let battery = snapshot.batteryTemperature
+        let soc = snapshot.socTemperature
+        let batteryOver = battery.map { $0 >= batteryThreshold } ?? false
+        let socOver = soc.map { $0 >= socThreshold } ?? false
+
+        if batteryOver || socOver {
+            isAlerting = true
+            return
+        }
+
+        // Re-arm only once both readings are back under their hysteresis bands.
+        // A missing sensor counts as cooled: the other reading is the one that
+        // tripped the alert, and it has to come down either way.
+        let batteryCooled = battery.map { $0 < batteryThreshold - Self.batteryHysteresis } ?? true
+        let socCooled = soc.map { $0 < socThreshold - Self.socHysteresis } ?? true
+        if batteryCooled && socCooled {
+            reset()
+        }
+    }
+
+    private func reset() {
+        isAlerting = false
     }
 }

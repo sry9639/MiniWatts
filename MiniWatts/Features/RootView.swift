@@ -4,6 +4,7 @@ import UIKit
 struct RootView: View {
     @Environment(PowerMonitor.self) private var monitor
     @Environment(FloatingMeterController.self) private var floatingMeter
+    @Environment(HeatAlertController.self) private var heatAlert
     @Environment(\.scenePhase) private var scenePhase
     @State private var liveActivity = ChargeActivityController()
     @State private var widgets = WidgetPublisher()
@@ -37,11 +38,14 @@ struct RootView: View {
             // stops updating views once the app is off screen, and off screen is
             // exactly where the floating meter earns its keep. Each consumer
             // throttles itself; this only hands over the reading.
-            monitor.onTick = { [liveActivity, widgets, floatingMeter] snapshot in
+            monitor.onTick = { [liveActivity, widgets, floatingMeter, heatAlert] snapshot in
                 let reading = ChargeReading(snapshot)
+                heatAlert.evaluate(snapshot,
+                                   isFloatingMeterRunning: floatingMeter.isRunning)
                 floatingMeter.render(snapshot: snapshot,
-                                     thermalState: monitor.thermal.state,
-                                     temperatureUnit: monitor.temperatureUnit)
+                                     temperatureUnit: monitor.temperatureUnit,
+                                     heatAlertActive: heatAlert.isAlerting,
+                                     heatAlertEnabled: heatAlert.isEnabled)
                 liveActivity.sync(snapshot,
                                   selectedMetric: monitor.liveActivityMetric,
                                   temperatureUnit: monitor.temperatureUnit,

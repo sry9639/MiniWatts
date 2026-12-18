@@ -46,10 +46,12 @@ final class FloatingMeterController {
     /// The layer PiP draws from, hosted off screen by `RootView`.
     let layer = AVSampleBufferDisplayLayer()
 
-    /// PiP takes the frame's own dimensions as its aspect ratio. One line of
-    /// temperature text needs width, not height: 640×150 keeps the window a
-    /// short strip that can be pinched small and parked anywhere.
-    var frameSize: CGSize { CGSize(width: 640, height: 150) }
+    /// PiP takes the frame's own dimensions as its aspect ratio, and the
+    /// system's minimum window height is what sets the smallest width: at
+    /// 640×150 (4.27:1) that minimum stretched the strip to half the screen.
+    /// 400×140 (2.86:1) keeps one line of text readable while the pinched
+    /// window lands roughly a third narrower.
+    var frameSize: CGSize { CGSize(width: 400, height: 140) }
 
     private var controller: AVPictureInPictureController?
     private var proxy: Proxy?
@@ -61,8 +63,8 @@ final class FloatingMeterController {
     init() {
         status = AVPictureInPictureController.isPictureInPictureSupported() ? .idle : .unsupported
         layer.videoGravity = .resizeAspect
-        layer.isOpaque = false
-        layer.backgroundColor = CGColor(red: 0, green: 0, blue: 0, alpha: 0)
+        layer.isOpaque = true
+        layer.backgroundColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
     }
 
     // MARK: Frames
@@ -206,7 +208,7 @@ final class FloatingMeterController {
         .environment(\.colorScheme, .dark)
         .environment(\.locale, .current))
         renderer.scale = 1
-        renderer.isOpaque = false
+        renderer.isOpaque = true
         guard let image = renderer.cgImage else { return nil }
 
         let pixels = CGSize(width: CGFloat(image.width), height: CGFloat(image.height))

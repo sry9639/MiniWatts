@@ -81,7 +81,9 @@ struct FloatingMeterPreview: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let scale = min(geometry.size.width / 640, geometry.size.height / 360)
+            let size = controller.frameSize
+            let scale = min(geometry.size.width / size.width,
+                            geometry.size.height / size.height)
             FloatingMeterTelemetryFrame(
                 data: controller.latestData,
                 showPower: controller.showPower,
@@ -89,10 +91,15 @@ struct FloatingMeterPreview: View {
                 layout: controller.layout,
                 temperatureSelection: controller.temperatureSelection,
                 heatAlertActive: controller.heatAlertActive,
-                heatAlertEnabled: controller.heatAlertEnabled
+                heatAlertEnabled: controller.heatAlertEnabled,
+                narrowStrip: controller.narrowStripMode
             )
-            .frame(width: 640, height: 360)
+            .frame(width: size.width, height: size.height)
             .scaleEffect(scale, anchor: .topLeading)
+            .frame(width: size.width * scale, height: size.height * scale,
+                   alignment: .topLeading)
+            .frame(width: geometry.size.width, height: geometry.size.height,
+                   alignment: .center)
         }
         .background(FloatingMeterTelemetryFrame.statusBackground(
             heatAlertActive: controller.heatAlertActive,
@@ -118,6 +125,9 @@ struct FloatingMeterTelemetryFrame: View {
     /// cooled back through their bands.
     var heatAlertActive: Bool = false
     var heatAlertEnabled: Bool = true
+    /// Tall slim layout for parking at a landscape screen edge: status,
+    /// battery temperature large, SoC below it, nothing else competing.
+    var narrowStrip: Bool = false
 
     /// Saturated on purpose: a few points of sliver at the screen edge have to
     /// read as unmistakably green or red in peripheral vision.
@@ -152,6 +162,9 @@ struct FloatingMeterTelemetryFrame: View {
                 LinearGradient(colors: [Color(red: 0.035, green: 0.055, blue: 0.09), .black],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
             }
+            if narrowStrip {
+                narrowStripContent
+            } else {
             VStack(spacing: 16) {
                 header
                 if !showPower && !showTemperatures {
@@ -168,8 +181,95 @@ struct FloatingMeterTelemetryFrame: View {
                 footer
             }
             .padding(24)
+            }
         }
         .foregroundStyle(.white)
+    }
+
+
+    // MARK: Narrow strip
+
+    private var narrowStripContent: some View {
+        VStack(spacing: 18) {
+            // Status pill: the words match the colour, so a glance is enough.
+            HStack(spacing: 7) {
+                Image(systemName: heatAlertActive
+                      ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                Text(verbatim: !heatAlertEnabled ? "提醒已关"
+                     : heatAlertActive ? "温度预警" : "温度正常")
+            }
+            .font(.system(size: 19, weight: .bold, design: .rounded))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 7)
+            .background(Color.black.opacity(0.30), in: Capsule())
+
+            Spacer(minLength: 0)
+
+            narrowTemperatureCard(title: "电池温度", symbol: "battery.75percent",
+                                  value: data?.batteryTemperature, prominent: true)
+            narrowTemperatureCard(title: "SoC 温度", symbol: "cpu",
+                                  value: data?.socTemperature, prominent: false)
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(data == nil ? Color.white.opacity(0.5) : Color.white)
+                    .frame(width: 8, height: 8)
+                Text(verbatim: data == nil ? "等待数据" : "实时 · 1秒")
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundStyle(secondaryText)
+                Spacer()
+                if let percent = data?.batteryPercent {
+                    Text(verbatim: "\(percent)%")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(secondaryText)
+                }
+            }
+            if let date = data?.date {
+                Text(date, format: .dateTime.hour().minute().second())
+                    .font(.system(size: 14, weight: .medium, design: .monospaced))
+                    .foregroundStyle(secondaryText)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 26)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func narrowTemperatureCard(title: String,
+                                       symbol: String,
+                                       value: Double?,
+                                       prominent: Bool) -> some View {
+        VStack(spacing: prominent ? 8 : 6) {
+            Label {
+                Text(verbatim: title)
+                    .foregroundStyle(secondaryText)
+            } icon: {
+                Image(systemName: symbol)
+                    .foregroundStyle(.white)
+            }
+            .font(.system(size: prominent ? 18 : 16, weight: .semibold, design: .rounded))
+            (Text(verbatim: formattedTemperature(value))
+                .font(.system(size: prominent ? 68 : 50, weight: .bold, design: .rounded))
+             + Text(verbatim: (data?.temperatureUnit ?? .celsius).symbol)
+                .font(.system(size: prominent ? 24 : 19, weight: .semibold, design: .rounded))
+                .foregroundColor(secondaryText))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(.vertical, prominent ? 22 : 16)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .background(Color.black.opacity(0.20),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+        }
     }
 
     private var header: some View {

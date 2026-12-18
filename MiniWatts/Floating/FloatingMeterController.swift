@@ -1,7 +1,6 @@
 import AVFoundation
 import AVKit
 import SwiftUI
-import UserNotifications
 
 /// The live readout as a floating window, drawn through Picture in Picture.
 ///
@@ -22,58 +21,6 @@ import UserNotifications
 /// the app, and Settings — where the button lives — is a sheet that comes and goes.
 @Observable
 final class FloatingMeterController {
-    private static let showPowerKey = "floatingMeterShowPower"
-    private static let showTemperaturesKey = "floatingMeterShowTemperatures"
-    private static let layoutKey = "floatingMeterLayout"
-    private static let temperatureSelectionKey = "floatingMeterTemperatureSelection"
-
-    enum Status: Equatable {
-        /// No PiP on this device.
-        case unsupported
-        case idle
-        /// The system will not open a window yet — usually because no frame has been
-        /// painted into the layer.
-        case notReady
-        case starting
-        case running
-        /// The system refused. The message is AVKit's, and is shown as raw detail.
-        case failed(String)
-    }
-
-    private(set) var status: Status
-    /// The system will only open a window once the layer has painted a frame and is
-    /// on screen, so the button waits for this.
-    private(set) var isReady = false
-
-    var showPower: Bool {
-        didSet {
-            UserDefaults.standard.set(showPower, forKey: Self.showPowerKey)
-            renderLatest()
-        }
-    }
-
-    var showTemperatures: Bool {
-        didSet {
-            UserDefaults.standard.set(showTemperatures, forKey: Self.showTemperaturesKey)
-            renderLatest()
-        }
-    }
-
-    var layout: FloatingMeterLayout {
-        didSet {
-            UserDefaults.standard.set(layout.rawValue, forKey: Self.layoutKey)
-            renderLatest()
-        }
-    }
-
-    var temperatureSelection: FloatingTemperatureSelection {
-        didSet {
-            UserDefaults.standard.set(temperatureSelection.rawValue,
-                                      forKey: Self.temperatureSelectionKey)
-            renderLatest()
-        }
-    }
-
     private(set) var latestData: FloatingMeterData?
     /// Whether the heat alert is currently tripped, so the frame can turn red
     /// when the window is pulled back out from the screen edge.
@@ -103,12 +50,6 @@ final class FloatingMeterController {
 
     init() {
         let defaults = UserDefaults.standard
-        showPower = defaults.object(forKey: Self.showPowerKey) as? Bool ?? true
-        showTemperatures = defaults.object(forKey: Self.showTemperaturesKey) as? Bool ?? true
-        layout = defaults.string(forKey: Self.layoutKey)
-            .flatMap(FloatingMeterLayout.init(rawValue:)) ?? .together
-        temperatureSelection = defaults.string(forKey: Self.temperatureSelectionKey)
-            .flatMap(FloatingTemperatureSelection.init(rawValue:)) ?? .all
         status = AVPictureInPictureController.isPictureInPictureSupported() ? .idle : .unsupported
         layer.videoGravity = .resizeAspect
         layer.isOpaque = false
@@ -132,7 +73,6 @@ final class FloatingMeterController {
     /// latter was tried first and never came true on a device while the window was
     /// closed, so the frames kept coming exactly as before.
     func render(snapshot: PowerSnapshot,
-                thermalState: ProcessInfo.ThermalState,
                 temperatureUnit: TemperatureDisplayUnit,
                 heatAlertActive: Bool = false,
                 heatAlertEnabled: Bool = true) {
@@ -140,7 +80,6 @@ final class FloatingMeterController {
         self.heatAlertActive = heatAlertActive
         self.heatAlertEnabled = heatAlertEnabled
         latestData = FloatingMeterData(snapshot: snapshot,
-                                       thermalState: thermalState,
                                        temperatureUnit: temperatureUnit)
         guard isRunning || !hasPainted else { return }
         // The tick is already once a second; this only guards against a burst.
@@ -251,10 +190,6 @@ final class FloatingMeterController {
     private func makeSample() -> CMSampleBuffer? {
         let renderer = ImageRenderer(content: FloatingMeterTelemetryFrame(
             data: latestData,
-            showPower: showPower,
-            showTemperatures: showTemperatures,
-            layout: layout,
-            temperatureSelection: temperatureSelection,
             heatAlertActive: heatAlertActive,
             heatAlertEnabled: heatAlertEnabled
         )
@@ -392,24 +327,16 @@ final class FloatingMeterController {
 
 /// Heat alert for landscape gaming: while the floating meter is running and
 /// sampling once a second, watch the battery and SoC temperatures. Crossing a
-/// threshold turns the floating text red — that is the alert. A silent local
-/// notification banner is available as an opt-in (default off); when enabled
-/// it carries no sound and asks for `.alert` permission only.
+/// threshold turns the floating text red — that is the only alert. No banner,
+/// no sound, no vibration.
 ///
-/// Anti-spam is hysteresis plus a repeat cap: once tripped, the alert re-arms
-/// only after the battery falls 2 °C below its threshold and the SoC 5 °C below
-/// its own, and while it stays over threshold the banner repeats at most every
-/// two minutes, in case the first one was missed mid-game.
+/// Hysteresis keeps it from flickering: once tripped, it re-arms only after
+/// the battery falls 2 °C below its threshold and the SoC 5 °C below its own.
 @Observable
 final class HeatAlertController {
     private static let enabledKey = "heatAlertEnabled"
     private static let batteryThresholdKey = "heatAlertBatteryThreshold"
     private static let socThresholdKey = "heatAlertSoCThreshold"
-    /// New in v1.0.6 and deliberately a fresh key: earlier builds always posted
-    /// the banner, so there is no stored preference to inherit. Default off —
-    /// the red text is the alert unless the user turns the banner back on.
-    private static let bannerEnabledKey = "heatAlertBannerEnabledV2"
-    private static let repeatInterval: TimeInterval = 120
     private static let batteryHysteresis: Double = 2
     private static let socHysteresis: Double = 5
 
@@ -432,26 +359,12 @@ final class HeatAlertController {
         didSet { UserDefaults.standard.set(socThreshold, forKey: Self.socThresholdKey) }
     }
 
-    var bannerEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(bannerEnabled, forKey: Self.bannerEnabledKey)
-            if bannerEnabled { requestAuthorization() }
-        }
-    }
 
     /// True from the moment a threshold is crossed until both temperatures have
     /// fallen back through their hysteresis bands. Drives the floating text
     /// turning red, so it never flickers at the boundary.
     private(set) var isAlerting = false
-    private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
 
-    private var lastNotificationDate: Date?
-
-    /// Kept alive here because `UNUserNotificationCenter.delegate` is weak.
-    /// A separate nonisolated object: this controller is main-actor isolated
-    /// (the project's default), and an isolated conformance to the delegate
-    /// protocol cannot be handed to the notification center.
-    private let presentationDelegate = HeatAlertPresentationDelegate()
 
     init() {
         let defaults = UserDefaults.standard
@@ -466,29 +379,6 @@ final class HeatAlertController {
             ? min(max(soc, Self.socThresholdRange.lowerBound),
                   Self.socThresholdRange.upperBound)
             : 85
-        bannerEnabled = defaults.object(forKey: Self.bannerEnabledKey) as? Bool ?? false
-        // Without a delegate, iOS swallows the banner while MiniWatts itself is
-        // in front — which is exactly where the threshold gets tested.
-        UNUserNotificationCenter.current().delegate = presentationDelegate
-        refreshAuthorizationStatus()
-    }
-
-    /// Asks for banner permission only — no sound, no badge — so the alert stays
-    /// silent. Safe to call repeatedly: once decided, iOS answers from the
-    /// existing setting without showing a prompt again.
-    func requestAuthorization() {
-        Task {
-            _ = try? await UNUserNotificationCenter.current()
-                .requestAuthorization(options: [.alert])
-            refreshAuthorizationStatus()
-        }
-    }
-
-    func refreshAuthorizationStatus() {
-        Task {
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
-            authorizationStatus = settings.authorizationStatus
-        }
     }
 
     /// One tick's reading. Only while the floating meter is running: that is the
@@ -506,14 +396,6 @@ final class HeatAlertController {
 
         if batteryOver || socOver {
             isAlerting = true
-            let due = lastNotificationDate.map {
-                snapshot.date.timeIntervalSince($0) >= Self.repeatInterval
-            } ?? true
-            if due, bannerEnabled {
-                lastNotificationDate = snapshot.date
-                postNotification(battery: batteryOver ? battery : nil,
-                                 soc: socOver ? soc : nil)
-            }
             return
         }
 
@@ -529,48 +411,5 @@ final class HeatAlertController {
 
     private func reset() {
         isAlerting = false
-        lastNotificationDate = nil
-    }
-
-    private func postNotification(battery: Double?, soc: Double?) {
-        var parts: [String] = []
-        if let battery {
-            parts.append("电池已到 \(Self.formatted(battery))°C")
-        }
-        if let soc {
-            parts.append("SoC 已到 \(Self.formatted(soc))°C")
-        }
-        guard !parts.isEmpty else { return }
-
-        let content = UNMutableNotificationContent()
-        content.title = "温度预警"
-        content.body = parts.joined(separator: "，") + "，停下来散热"
-        // Silent on purpose: no sound is set, and `.active` is the plain banner
-        // level — no time-sensitive entitlement, so free-Apple-ID signing is
-        // unaffected.
-        content.interruptionLevel = .active
-        content.threadIdentifier = "heat-alert"
-
-        let request = UNNotificationRequest(identifier: "heat-alert-\(UUID().uuidString)",
-                                            content: content,
-                                            trigger: nil)
-        UNUserNotificationCenter.current().add(request)
-    }
-
-    private static func formatted(_ celsius: Double) -> String {
-        celsius.formatted(.number.precision(.fractionLength(1)).grouping(.never))
-    }
-}
-
-/// Presents the heat-alert banner even while MiniWatts itself is in front.
-/// Nonisolated and stateless, so it can be the notification center's delegate
-/// without dragging the main-actor-isolated controller into that conformance.
-nonisolated final class HeatAlertPresentationDelegate: NSObject,
-    UNUserNotificationCenterDelegate {
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        [.banner]
     }
 }

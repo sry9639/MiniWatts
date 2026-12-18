@@ -26,6 +26,7 @@ final class FloatingMeterController {
     private static let showTemperaturesKey = "floatingMeterShowTemperatures"
     private static let layoutKey = "floatingMeterLayout"
     private static let temperatureSelectionKey = "floatingMeterTemperatureSelection"
+    private static let narrowStripKey = "floatingMeterNarrowStrip"
 
     enum Status: Equatable {
         /// No PiP on this device.
@@ -74,6 +75,18 @@ final class FloatingMeterController {
         }
     }
 
+    /// Narrow strip mode: a tall, slim frame that parks against the left or
+    /// right edge in landscape instead of being hidden. A fully hidden PiP
+    /// window leaves only iOS's own black edge tab, which never shows the
+    /// frame's green/red status colour; a visible strip keeps the colour in
+    /// peripheral vision without covering the middle of the game.
+    var narrowStripMode: Bool {
+        didSet {
+            UserDefaults.standard.set(narrowStripMode, forKey: Self.narrowStripKey)
+            renderLatest()
+        }
+    }
+
     private(set) var latestData: FloatingMeterData?
     /// Whether the heat alert is currently tripped, so the frame can turn red
     /// when the window is pulled back out from the screen edge.
@@ -83,15 +96,23 @@ final class FloatingMeterController {
     private(set) var heatAlertEnabled = true
 
     var isRunning: Bool { status == .running || status == .starting }
-    var hasSelectedContent: Bool { showPower || showTemperatures }
+    var hasSelectedContent: Bool { narrowStripMode || showPower || showTemperatures }
 
     /// The layer PiP draws from, hosted off screen by `RootView`.
     let layer = AVSampleBufferDisplayLayer()
 
-    /// PiP takes the frame's own dimensions as its aspect ratio. Rendering directly
-    /// at 640×360 also gives the four compact temperature columns enough layout
-    /// room to keep decimal values on one line.
-    private static let frameSize = CGSize(width: 640, height: 360)
+    /// PiP takes the frame's own dimensions as its aspect ratio. The standard
+    /// frame renders at 640×360, which gives the four compact temperature
+    /// columns enough layout room to keep decimal values on one line. The
+    /// narrow strip is 270×600 (9:20): slim enough to park at a landscape
+    /// screen edge, but not so extreme an aspect ratio that the system is
+    /// likely to clamp it back toward a video shape.
+    static let standardFrameSize = CGSize(width: 640, height: 360)
+    static let narrowStripFrameSize = CGSize(width: 270, height: 600)
+
+    var frameSize: CGSize {
+        narrowStripMode ? Self.narrowStripFrameSize : Self.standardFrameSize
+    }
 
     private var controller: AVPictureInPictureController?
     private var proxy: Proxy?
@@ -108,6 +129,7 @@ final class FloatingMeterController {
             .flatMap(FloatingMeterLayout.init(rawValue:)) ?? .together
         temperatureSelection = defaults.string(forKey: Self.temperatureSelectionKey)
             .flatMap(FloatingTemperatureSelection.init(rawValue:)) ?? .all
+        narrowStripMode = defaults.object(forKey: Self.narrowStripKey) as? Bool ?? true
         status = AVPictureInPictureController.isPictureInPictureSupported() ? .idle : .unsupported
         layer.videoGravity = .resizeAspect
     }
@@ -253,9 +275,10 @@ final class FloatingMeterController {
             layout: layout,
             temperatureSelection: temperatureSelection,
             heatAlertActive: heatAlertActive,
-            heatAlertEnabled: heatAlertEnabled
+            heatAlertEnabled: heatAlertEnabled,
+            narrowStrip: narrowStripMode
         )
-        .frame(width: Self.frameSize.width, height: Self.frameSize.height)
+        .frame(width: frameSize.width, height: frameSize.height)
         .environment(\.colorScheme, .dark)
         .environment(\.locale, .current))
         renderer.scale = 1

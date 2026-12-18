@@ -4,11 +4,13 @@ import WidgetKit
 struct SettingsView: View {
     @Environment(PowerMonitor.self) private var monitor
     @Environment(FloatingMeterController.self) private var floatingMeter
+    @Environment(HeatAlertController.self) private var heatAlert
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         @Bindable var monitor = monitor
         @Bindable var floatingMeter = floatingMeter
+        @Bindable var heatAlert = heatAlert
         NavigationStack {
             ZStack {
                 Backdrop(glow: .mwAccent, glowIntensity: 0.6)
@@ -22,6 +24,9 @@ struct SettingsView: View {
                                       showTemperatures: $floatingMeter.showTemperatures,
                                       layout: $floatingMeter.layout,
                                       temperatureSelection: $floatingMeter.temperatureSelection)
+                        heatAlertPanel(enabled: $heatAlert.isEnabled,
+                                       batteryThreshold: $heatAlert.batteryThreshold,
+                                       socThreshold: $heatAlert.socThreshold)
                         capacityPanel(capacity: $monitor.configuredBatteryWattHours)
                         devicePanel
                         aboutPanel
@@ -45,6 +50,10 @@ struct SettingsView: View {
             // reload does not count against its refresh budget.
             .onChange(of: monitor.temperatureUnitSetting) {
                 WidgetCenter.shared.reloadAllTimelines()
+            }
+            .onAppear { heatAlert.refreshAuthorizationStatus() }
+            .onChange(of: heatAlert.isEnabled) { _, enabled in
+                if enabled { heatAlert.requestAuthorization() }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -198,7 +207,14 @@ struct SettingsView: View {
                                   systemImage: "clock")
                     }
                     Button {
-                        floatingMeter.isRunning ? floatingMeter.stop() : floatingMeter.start()
+                        if floatingMeter.isRunning {
+                            floatingMeter.stop()
+                        } else {
+                            // The heat alert's banner needs notification permission;
+                            // ask as the meter opens, not mid-game.
+                            if heatAlert.isEnabled { heatAlert.requestAuthorization() }
+                            floatingMeter.start()
+                        }
                     } label: {
                         HStack(spacing: 7) {
                             Image(systemName: floatingMeter.isRunning ? "stop.fill" : "pip.enter")
@@ -241,6 +257,63 @@ struct SettingsView: View {
                         .foregroundStyle(Color.mwDanger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+        }
+    }
+
+    /// The landscape-gaming alert: the floating meter stays hidden at the screen
+    /// edge, and crossing a threshold puts a small silent banner at the
+    /// top-center of the screen instead of a window over the game.
+    private func heatAlertPanel(enabled: Binding<Bool>,
+                                batteryThreshold: Binding<Double>,
+                                socThreshold: Binding<Double>) -> some View {
+        Panel("发热提醒", systemImage: "thermometer.high") {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle(isOn: enabled) {
+                    Text(verbatim: "温度达到预警值时提醒")
+                        .font(.system(size: 14, weight: .medium))
+                }
+                .tint(.mwAccent)
+
+                if enabled.wrappedValue {
+                    Stepper(value: batteryThreshold,
+                            in: HeatAlertController.batteryThresholdRange,
+                            step: 1) {
+                        HStack {
+                            Text(verbatim: "电池温度预警")
+                                .font(.subheadline)
+                            Spacer()
+                            Text(verbatim: "\(Int(batteryThreshold.wrappedValue))°C")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                        }
+                    }
+                    Stepper(value: socThreshold,
+                            in: HeatAlertController.socThresholdRange,
+                            step: 1) {
+                        HStack {
+                            Text(verbatim: "SoC 温度预警")
+                                .font(.subheadline)
+                            Spacer()
+                            Text(verbatim: "\(Int(socThreshold.wrappedValue))°C")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                        }
+                    }
+
+                    if heatAlert.authorizationStatus == .denied {
+                        EmptyNote(text: "通知权限已被拒绝，预警横幅弹不出来。请到系统「设置 → 通知 → MiniWatts」里允许通知。",
+                                  systemImage: "bell.slash")
+                    } else if heatAlert.authorizationStatus == .notDetermined {
+                        EmptyNote(text: "尚未允许通知。打开悬浮窗时会请求权限，请选择允许，否则预警横幅弹不出来。",
+                                  systemImage: "bell")
+                    }
+                }
+
+                Text(verbatim: "悬浮窗开着时（可以藏到屏幕边缘），电池或 SoC 温度达到预警值，屏幕上方中间会弹出一个小提示，无声、不震动，几秒后自动消失，不挡游戏画面。温度不降下来，每 2 分钟再提醒一次；降回安全温度后才重新待命。")
+                    .font(.caption)
+                    .foregroundStyle(Color.mwMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import SwiftUI
+import UserNotifications
 
 /// The live readout as a floating window, drawn through Picture in Picture.
 ///
@@ -74,6 +75,12 @@ final class FloatingMeterController {
     }
 
     private(set) var latestData: FloatingMeterData?
+    /// Whether the heat alert is currently tripped, so the frame can turn red
+    /// when the window is pulled back out from the screen edge.
+    private(set) var heatAlertActive = false
+    /// Whether heat alerting is switched on at all. Off means the frame keeps
+    /// its original dark look instead of claiming green = safe.
+    private(set) var heatAlertEnabled = true
 
     var isRunning: Bool { status == .running || status == .starting }
     var hasSelectedContent: Bool { showPower || showTemperatures }
@@ -123,8 +130,12 @@ final class FloatingMeterController {
     /// closed, so the frames kept coming exactly as before.
     func render(snapshot: PowerSnapshot,
                 thermalState: ProcessInfo.ThermalState,
-                temperatureUnit: TemperatureDisplayUnit) {
+                temperatureUnit: TemperatureDisplayUnit,
+                heatAlertActive: Bool = false,
+                heatAlertEnabled: Bool = true) {
         guard status != .unsupported else { return }
+        self.heatAlertActive = heatAlertActive
+        self.heatAlertEnabled = heatAlertEnabled
         latestData = FloatingMeterData(snapshot: snapshot,
                                        thermalState: thermalState,
                                        temperatureUnit: temperatureUnit)
@@ -240,7 +251,9 @@ final class FloatingMeterController {
             showPower: showPower,
             showTemperatures: showTemperatures,
             layout: layout,
-            temperatureSelection: temperatureSelection
+            temperatureSelection: temperatureSelection,
+            heatAlertActive: heatAlertActive,
+            heatAlertEnabled: heatAlertEnabled
         )
         .frame(width: Self.frameSize.width, height: Self.frameSize.height)
         .environment(\.colorScheme, .dark)
@@ -370,5 +383,170 @@ final class FloatingMeterController {
         nonisolated func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(_ controller: AVPictureInPictureController) -> Bool {
             false
         }
+    }
+}
+
+/// Heat alert for landscape gaming: while the floating meter is running (hidden
+/// at the screen edge, sampling once a second), watch the battery and SoC
+/// temperatures and, when either reaches its warning threshold, post a silent
+/// local notification. iOS shows it as a small banner at the top-center of the
+/// screen — visible in landscape, gone in a few seconds, nothing over the middle
+/// of the game. No sound, no vibration: the authorization request asks for
+/// `.alert` only, and the content carries no sound.
+///
+/// Anti-spam is hysteresis plus a repeat cap: once tripped, the alert re-arms
+/// only after the battery falls 2 °C below its threshold and the SoC 5 °C below
+/// its own, and while it stays over threshold the banner repeats at most every
+/// two minutes, in case the first one was missed mid-game.
+@Observable
+final class HeatAlertController: NSObject, UNUserNotificationCenterDelegate {
+    private static let enabledKey = "heatAlertEnabled"
+    private static let batteryThresholdKey = "heatAlertBatteryThreshold"
+    private static let socThresholdKey = "heatAlertSoCThreshold"
+    private static let repeatInterval: TimeInterval = 120
+    private static let batteryHysteresis: Double = 2
+    private static let socHysteresis: Double = 5
+
+    static let batteryThresholdRange: ClosedRange<Double> = 35...45
+    static let socThresholdRange: ClosedRange<Double> = 70...100
+
+    var isEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(isEnabled, forKey: Self.enabledKey)
+            if !isEnabled { reset() }
+        }
+    }
+
+    /// Warning thresholds in Celsius, whatever scale the readings are written in.
+    var batteryThreshold: Double {
+        didSet { UserDefaults.standard.set(batteryThreshold, forKey: Self.batteryThresholdKey) }
+    }
+
+    var socThreshold: Double {
+        didSet { UserDefaults.standard.set(socThreshold, forKey: Self.socThresholdKey) }
+    }
+
+    /// True from the moment a threshold is crossed until both temperatures have
+    /// fallen back through their hysteresis bands. Drives the floating meter's
+    /// solid red frame (green while normal), so the sliver left visible when
+    /// the window is hidden at the screen edge shows the state by colour.
+    private(set) var isAlerting = false
+    private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
+
+    private var lastNotificationDate: Date?
+
+    init() {
+        let defaults = UserDefaults.standard
+        isEnabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
+        let battery = defaults.double(forKey: Self.batteryThresholdKey)
+        batteryThreshold = battery > 0
+            ? min(max(battery, Self.batteryThresholdRange.lowerBound),
+                  Self.batteryThresholdRange.upperBound)
+            : 40
+        let soc = defaults.double(forKey: Self.socThresholdKey)
+        socThreshold = soc > 0
+            ? min(max(soc, Self.socThresholdRange.lowerBound),
+                  Self.socThresholdRange.upperBound)
+            : 85
+        super.init()
+        // Without a delegate, iOS swallows the banner while MiniWatts itself is
+        // in front — which is exactly where the threshold gets tested.
+        UNUserNotificationCenter.current().delegate = self
+        refreshAuthorizationStatus()
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner]
+    }
+
+    /// Asks for banner permission only — no sound, no badge — so the alert stays
+    /// silent. Safe to call repeatedly: once decided, iOS answers from the
+    /// existing setting without showing a prompt again.
+    func requestAuthorization() {
+        Task {
+            _ = try? await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert])
+            refreshAuthorizationStatus()
+        }
+    }
+
+    func refreshAuthorizationStatus() {
+        Task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            authorizationStatus = settings.authorizationStatus
+        }
+    }
+
+    /// One tick's reading. Only while the floating meter is running: that is the
+    /// gaming case, and it is also the only time the tick survives off screen.
+    func evaluate(_ snapshot: PowerSnapshot, isFloatingMeterRunning: Bool) {
+        guard isEnabled, isFloatingMeterRunning else {
+            if !isEnabled { reset() }
+            return
+        }
+
+        let battery = snapshot.batteryTemperature
+        let soc = snapshot.socTemperature
+        let batteryOver = battery.map { $0 >= batteryThreshold } ?? false
+        let socOver = soc.map { $0 >= socThreshold } ?? false
+
+        if batteryOver || socOver {
+            isAlerting = true
+            let due = lastNotificationDate.map {
+                snapshot.date.timeIntervalSince($0) >= Self.repeatInterval
+            } ?? true
+            if due {
+                lastNotificationDate = snapshot.date
+                postNotification(battery: batteryOver ? battery : nil,
+                                 soc: socOver ? soc : nil)
+            }
+            return
+        }
+
+        // Re-arm only once both readings are back under their hysteresis bands.
+        // A missing sensor counts as cooled: the other reading is the one that
+        // tripped the alert, and it has to come down either way.
+        let batteryCooled = battery.map { $0 < batteryThreshold - Self.batteryHysteresis } ?? true
+        let socCooled = soc.map { $0 < socThreshold - Self.socHysteresis } ?? true
+        if batteryCooled && socCooled {
+            reset()
+        }
+    }
+
+    private func reset() {
+        isAlerting = false
+        lastNotificationDate = nil
+    }
+
+    private func postNotification(battery: Double?, soc: Double?) {
+        var parts: [String] = []
+        if let battery {
+            parts.append("电池已到 \(Self.formatted(battery))°C")
+        }
+        if let soc {
+            parts.append("SoC 已到 \(Self.formatted(soc))°C")
+        }
+        guard !parts.isEmpty else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = "温度预警"
+        content.body = parts.joined(separator: "，") + "，停下来散热"
+        // Silent on purpose: no sound is set, and `.active` is the plain banner
+        // level — no time-sensitive entitlement, so free-Apple-ID signing is
+        // unaffected.
+        content.interruptionLevel = .active
+        content.threadIdentifier = "heat-alert"
+
+        let request = UNNotificationRequest(identifier: "heat-alert-\(UUID().uuidString)",
+                                            content: content,
+                                            trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    private static func formatted(_ celsius: Double) -> String {
+        celsius.formatted(.number.precision(.fractionLength(1)).grouping(.never))
     }
 }

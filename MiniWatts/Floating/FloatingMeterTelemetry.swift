@@ -2,73 +2,16 @@ import Foundation
 import SwiftUI
 import UIKit
 
-nonisolated enum FloatingMeterLayout: String, CaseIterable, Identifiable {
-    case together
-    case separatePages
-
-    var id: Self { self }
-}
-
-nonisolated enum FloatingTemperatureSelection: String, CaseIterable, Identifiable {
-    case all
-    case soc
-    case battery
-    case charger
-    case hottest
-
-    var id: Self { self }
-}
-
-nonisolated enum FloatingSystemThermalState: Int, Hashable {
-    case nominal
-    case fair
-    case serious
-    case critical
-
-    init(_ state: ProcessInfo.ThermalState) {
-        switch state {
-        case .nominal: self = .nominal
-        case .fair: self = .fair
-        case .serious: self = .serious
-        case .critical: self = .critical
-        @unknown default: self = .nominal
-        }
-    }
-}
-
 nonisolated struct FloatingMeterData: Hashable {
-    let date: Date
-    let externalConnected: Bool
-    let isWireless: Bool
-    let watts: Double?
-    let source: ChargeReading.Source?
-    let batteryPercent: Int?
-    let socTemperature: Double?
     let batteryTemperature: Double?
-    let chargerTemperature: Double?
-    let hottestTemperature: Double?
-    let hottestSensorName: String?
-    let systemThermalState: FloatingSystemThermalState
-    /// The temperatures above stay in Celsius, which their colours are keyed to; this
-    /// is only the scale they are written in.
+    let socTemperature: Double?
+    /// Temperatures stay in Celsius (thresholds are Celsius); this is only
+    /// the scale they are written in.
     let temperatureUnit: TemperatureDisplayUnit
 
-    init(snapshot: PowerSnapshot,
-         thermalState: ProcessInfo.ThermalState,
-         temperatureUnit: TemperatureDisplayUnit) {
-        let reading = ChargeReading(snapshot)
-        date = snapshot.date
-        externalConnected = snapshot.externalConnected
-        isWireless = reading.isWireless
-        watts = reading.watts
-        source = reading.source
-        batteryPercent = snapshot.percent
-        socTemperature = snapshot.socTemperature
+    init(snapshot: PowerSnapshot, temperatureUnit: TemperatureDisplayUnit) {
         batteryTemperature = snapshot.batteryTemperature
-        chargerTemperature = snapshot.chargerTemperature
-        hottestTemperature = snapshot.hottestSensor?.value
-        hottestSensorName = snapshot.hottestSensor?.name
-        systemThermalState = FloatingSystemThermalState(thermalState)
+        socTemperature = snapshot.socTemperature
         self.temperatureUnit = temperatureUnit
     }
 }
@@ -86,10 +29,6 @@ struct FloatingMeterPreview: View {
                             geometry.size.height / size.height)
             FloatingMeterTelemetryFrame(
                 data: controller.latestData,
-                showPower: controller.showPower,
-                showTemperatures: controller.showTemperatures,
-                layout: controller.layout,
-                temperatureSelection: controller.temperatureSelection,
                 heatAlertActive: controller.heatAlertActive,
                 heatAlertEnabled: controller.heatAlertEnabled
             )
@@ -117,10 +56,6 @@ struct FloatingMeterPreview: View {
 /// does not, the text simply sits on the system's dark window instead.
 struct FloatingMeterTelemetryFrame: View {
     let data: FloatingMeterData?
-    let showPower: Bool
-    let showTemperatures: Bool
-    let layout: FloatingMeterLayout
-    let temperatureSelection: FloatingTemperatureSelection
     var heatAlertActive: Bool = false
     var heatAlertEnabled: Bool = true
 

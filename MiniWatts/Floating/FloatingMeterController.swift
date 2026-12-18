@@ -21,6 +21,17 @@ import SwiftUI
 /// the app, and Settings — where the button lives — is a sheet that comes and goes.
 @Observable
 final class FloatingMeterController {
+    enum Status: Equatable {
+        case unsupported
+        case idle
+        case notReady
+        case starting
+        case running
+        case failed(String)
+    }
+
+    private(set) var status: Status
+    private(set) var isReady = false
     private(set) var latestData: FloatingMeterData?
     /// Whether the heat alert is currently tripped, so the frame can turn red
     /// when the window is pulled back out from the screen edge.

@@ -91,8 +91,7 @@ struct FloatingMeterPreview: View {
                 layout: controller.layout,
                 temperatureSelection: controller.temperatureSelection,
                 heatAlertActive: controller.heatAlertActive,
-                heatAlertEnabled: controller.heatAlertEnabled,
-                narrowStrip: controller.narrowStripMode
+                heatAlertEnabled: controller.heatAlertEnabled
             )
             .frame(width: size.width, height: size.height)
             .scaleEffect(scale, anchor: .topLeading)
@@ -101,446 +100,67 @@ struct FloatingMeterPreview: View {
             .frame(width: geometry.size.width, height: geometry.size.height,
                    alignment: .center)
         }
-        .background(FloatingMeterTelemetryFrame.statusBackground(
-            heatAlertActive: controller.heatAlertActive,
-            heatAlertEnabled: controller.heatAlertEnabled))
+        .background(LinearGradient(
+            colors: [Color(red: 0.10, green: 0.14, blue: 0.22),
+                     Color(red: 0.04, green: 0.06, blue: 0.10)],
+            startPoint: .topLeading, endPoint: .bottomTrailing))
         .environment(\.colorScheme, .dark)
     }
 }
 
-/// One 16:9 telemetry frame. The whole frame is one solid status colour —
-/// green while temperatures are normal, red once the heat alert trips — edge
-/// to edge, corners included. Hidden at the screen edge, only a sliver of the
-/// window stays visible, and that sliver's colour is the status readout while
-/// gaming. With heat alerting switched off the frame keeps its original dark
-/// look, so green never claims "safe" when nothing is being monitored.
+/// One line of temperature text and nothing else: thermometer, battery
+/// temperature, SoC temperature. No frame, no capsule, no background fill —
+/// the view paints only glyphs (white normally, red once the heat alert
+/// trips) with a dark shadow for legibility, and the pixel buffer around
+/// them is fully transparent. Whether iOS composites that alpha over the
+/// app underneath is not publicly guaranteed for PiP video frames; if it
+/// does not, the text simply sits on the system's dark window instead.
 struct FloatingMeterTelemetryFrame: View {
     let data: FloatingMeterData?
     let showPower: Bool
     let showTemperatures: Bool
     let layout: FloatingMeterLayout
     let temperatureSelection: FloatingTemperatureSelection
-    /// The heat alert has tripped: solid red frame. Follows the alert's own
-    /// hysteresis, so it only returns to green once both temperatures have
-    /// cooled back through their bands.
     var heatAlertActive: Bool = false
     var heatAlertEnabled: Bool = true
-    /// Tall slim layout for parking at a landscape screen edge: status,
-    /// battery temperature large, SoC below it, nothing else competing.
-    var narrowStrip: Bool = false
 
-    /// Saturated on purpose: a few points of sliver at the screen edge have to
-    /// read as unmistakably green or red in peripheral vision.
-    static func statusBackground(heatAlertActive: Bool,
-                                 heatAlertEnabled: Bool) -> Color {
-        guard heatAlertEnabled else { return .black }
-        return heatAlertActive
-            ? Color(red: 0.90, green: 0.07, blue: 0.07)
-            : Color(red: 0.02, green: 0.72, blue: 0.20)
+    private var alerting: Bool { heatAlertActive && heatAlertEnabled }
+    private var textColor: Color {
+        alerting ? Color(red: 1.0, green: 0.16, blue: 0.12) : .white
     }
-
-    private var statusBackground: Color {
-        Self.statusBackground(heatAlertActive: heatAlertActive,
-                              heatAlertEnabled: heatAlertEnabled)
-    }
-
-    /// Secondary text on the solid status colour: `.secondary` grey washes out
-    /// on saturated green/red, white at reduced opacity stays readable.
-    private var secondaryText: Color { Color.white.opacity(0.85) }
-
-    private var displaysPowerPage: Bool {
-        guard showPower else { return false }
-        guard showTemperatures, layout == .separatePages, let data else { return true }
-        return Int(data.date.timeIntervalSinceReferenceDate / 4).isMultiple(of: 2)
-    }
+    private var unitSymbol: String { (data?.temperatureUnit ?? .celsius).symbol }
 
     var body: some View {
-        ZStack {
-            if heatAlertEnabled {
-                statusBackground
-            } else {
-                LinearGradient(colors: [Color(red: 0.035, green: 0.055, blue: 0.09), .black],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            }
-            if narrowStrip {
-                narrowStripContent
-            } else {
-            VStack(spacing: 16) {
-                header
-                if !showPower && !showTemperatures {
-                    noSelection
-                } else if layout == .separatePages && showPower && showTemperatures {
-                    if displaysPowerPage { powerPage } else { temperaturePage }
-                } else if showPower && showTemperatures {
-                    togetherPage
-                } else if showPower {
-                    powerPage
-                } else {
-                    temperaturePage
-                }
-                footer
-            }
-            .padding(24)
-            }
-        }
-        .foregroundStyle(.white)
-    }
-
-
-    // MARK: Narrow strip
-
-    private var narrowStripContent: some View {
-        VStack(spacing: 18) {
-            // Status pill: the words match the colour, so a glance is enough.
-            HStack(spacing: 7) {
-                Image(systemName: heatAlertActive
-                      ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                Text(verbatim: !heatAlertEnabled ? "提醒已关"
-                     : heatAlertActive ? "温度预警" : "温度正常")
-            }
-            .font(.system(size: 19, weight: .bold, design: .rounded))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 7)
-            .background(Color.black.opacity(0.30), in: Capsule())
-
-            Spacer(minLength: 0)
-
-            narrowTemperatureCard(title: "电池温度", symbol: "battery.75percent",
-                                  value: data?.batteryTemperature, prominent: true)
-            narrowTemperatureCard(title: "SoC 温度", symbol: "cpu",
-                                  value: data?.socTemperature, prominent: false)
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(data == nil ? Color.white.opacity(0.5) : Color.white)
-                    .frame(width: 8, height: 8)
-                Text(verbatim: data == nil ? "等待数据" : "实时 · 1秒")
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(secondaryText)
-                Spacer()
-                if let percent = data?.batteryPercent {
-                    Text(verbatim: "\(percent)%")
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(secondaryText)
-                }
-            }
-            if let date = data?.date {
-                Text(date, format: .dateTime.hour().minute().second())
-                    .font(.system(size: 14, weight: .medium, design: .monospaced))
-                    .foregroundStyle(secondaryText)
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 26)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func narrowTemperatureCard(title: String,
-                                       symbol: String,
-                                       value: Double?,
-                                       prominent: Bool) -> some View {
-        VStack(spacing: prominent ? 8 : 6) {
-            Label {
-                Text(verbatim: title)
-                    .foregroundStyle(secondaryText)
-            } icon: {
-                Image(systemName: symbol)
-                    .foregroundStyle(.white)
-            }
-            .font(.system(size: prominent ? 18 : 16, weight: .semibold, design: .rounded))
-            (Text(verbatim: formattedTemperature(value))
-                .font(.system(size: prominent ? 68 : 50, weight: .bold, design: .rounded))
-             + Text(verbatim: (data?.temperatureUnit ?? .celsius).symbol)
-                .font(.system(size: prominent ? 24 : 19, weight: .semibold, design: .rounded))
-                .foregroundColor(secondaryText))
+        HStack(spacing: 16) {
+            Image(systemName: "thermometer.medium")
+                .font(.system(size: 42, weight: .semibold))
+            temperatureText(data?.batteryTemperature, size: 64)
+            Text(verbatim: "·")
+                .font(.system(size: 44, weight: .bold, design: .rounded))
+            (Text(verbatim: "SoC ")
+                .font(.system(size: 38, weight: .semibold, design: .rounded))
+             + Text(verbatim: formattedTemperature(data?.socTemperature) + unitSymbol)
+                .font(.system(size: 52, weight: .bold, design: .rounded)))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
-        .padding(.vertical, prominent ? 22 : 16)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity)
-        .background(Color.black.opacity(0.20),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: data?.isWireless == true
-                  ? "bolt.horizontal.circle.fill" : "bolt.circle.fill")
-                .foregroundStyle(.white)
-            Text(verbatim: "MINIWATTS")
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .tracking(1.8)
-            if heatAlertActive {
-                Label {
-                    Text(verbatim: "温度预警")
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                }
-                .font(.system(size: 17, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3)
-                .background(Color.black.opacity(0.35), in: Capsule())
-            }
-            Spacer()
-            if let percent = data?.batteryPercent {
-                Label {
-                    Text(verbatim: "\(percent)%")
-                } icon: {
-                    Image(systemName: "battery.75percent")
-                }
-                .font(.system(size: 17, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-            }
-        }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(data == nil ? Color.white.opacity(0.5) : Color.white)
-                .frame(width: 8, height: 8)
-            if data == nil {
-                Text("WAITING")
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(secondaryText)
-            } else {
-                Text("LIVE · 1S")
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(secondaryText)
-            }
-            Spacer()
-            systemThermalStatus
-            Spacer()
-            if let date = data?.date {
-                Text(date, format: .dateTime.hour().minute().second())
-                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                    .foregroundStyle(secondaryText)
-            }
-        }
-    }
-
-    private var systemThermalStatus: some View {
-        HStack(spacing: 5) {
-            Image(systemName: systemThermalSymbol)
-            Text("System thermal state")
-            Text(systemThermalTitle)
-        }
-        .font(.system(size: 13, weight: .semibold, design: .rounded))
-        .foregroundStyle(.white)
-        .lineLimit(1)
-    }
-
-    private var noSelection: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "rectangle.slash")
-                .font(.system(size: 40, weight: .medium))
-                .foregroundStyle(secondaryText)
-            Text("Select content in Settings")
-                .font(.system(size: 24, weight: .semibold, design: .rounded))
-        }
+        .foregroundStyle(textColor)
+        .shadow(color: .black.opacity(0.85), radius: 5, x: 0, y: 2)
+        .shadow(color: .black.opacity(0.55), radius: 12, x: 0, y: 0)
+        .padding(.horizontal, 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.clear)
     }
 
-    private var togetherPage: some View {
-        HStack(spacing: 16) {
-            powerReadout(compact: true)
-                .frame(maxWidth: 220)
-            temperatureContent(compact: true)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var powerPage: some View {
-        powerReadout(compact: false)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func powerReadout(compact: Bool) -> some View {
-        VStack(alignment: compact ? .leading : .center, spacing: 8) {
-            Label(powerTitle, systemImage: "bolt.fill")
-                .font(.system(size: compact ? 17 : 21, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(verbatim: formatted(data?.watts))
-                    .font(.system(size: compact ? 62 : 94, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .minimumScaleFactor(0.7)
-                Text(verbatim: "W")
-                    .font(.system(size: compact ? 22 : 30, weight: .semibold, design: .rounded))
-                    .foregroundStyle(secondaryText)
-            }
-            powerCaption
-                .font(.system(size: 15, weight: .medium, design: .rounded))
-                .foregroundStyle(secondaryText)
-                .lineLimit(1)
-        }
-    }
-
-    private var temperaturePage: some View {
-        VStack(spacing: 12) {
-            Label("Component temperatures", systemImage: "thermometer.medium")
-                .font(.system(size: 19, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-            temperatureContent(compact: false)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    @ViewBuilder
-    private func temperatureContent(compact: Bool) -> some View {
-        switch temperatureSelection {
-        case .all:
-            temperatureGrid(compact: compact)
-        case .soc:
-            temperatureFocus("SoC", value: data?.socTemperature,
-                             symbol: "cpu", compact: compact)
-        case .battery:
-            temperatureFocus("Battery", value: data?.batteryTemperature,
-                             symbol: "battery.75percent", compact: compact)
-        case .charger:
-            temperatureFocus("Charger", value: data?.chargerTemperature,
-                             symbol: "powerplug.fill", compact: compact)
-        case .hottest:
-            temperatureFocus("Hottest", value: data?.hottestTemperature,
-                             symbol: "thermometer.high", detail: data?.hottestSensorName,
-                             compact: compact)
-        }
-    }
-
-    /// Beside the power readout the four readings go 2 × 2: in one row each cell was a
-    /// narrow strip with most of its height empty. The temperature page has the whole
-    /// width to itself, so it keeps the single row.
-    @ViewBuilder
-    private func temperatureGrid(compact: Bool) -> some View {
-        let soc = temperatureCell("SoC", value: data?.socTemperature,
-                                  symbol: "cpu", compact: compact)
-        let battery = temperatureCell("Battery", value: data?.batteryTemperature,
-                                      symbol: "battery.75percent", compact: compact)
-        let charger = temperatureCell("Charger", value: data?.chargerTemperature,
-                                      symbol: "powerplug.fill", compact: compact)
-        let hottest = temperatureCell("Hottest", value: data?.hottestTemperature,
-                                      symbol: "thermometer.high", detail: data?.hottestSensorName,
-                                      compact: compact)
-        if compact {
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                GridRow { soc; battery }
-                GridRow { charger; hottest }
-            }
-        } else {
-            HStack(spacing: 8) { soc; battery; charger; hottest }
-        }
-    }
-
-    private func temperatureCell(_ title: LocalizedStringKey,
-                                 value: Double?,
-                                 symbol: String,
-                                 detail: String? = nil,
-                                 compact: Bool) -> some View {
-        VStack(spacing: compact ? 4 : 8) {
-            if compact {
-                // A wide, short cell: the icon sits beside its title, not above it.
-                Label {
-                    Text(title)
-                        .foregroundStyle(secondaryText)
-                } icon: {
-                    Image(systemName: symbol)
-                        .foregroundStyle(.white)
-                }
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                .lineLimit(1)
-            } else {
-                Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text(title)
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(secondaryText)
-                    .lineLimit(1)
-            }
-            // A single concatenated Text keeps the decimal and degree sign on one
-            // typographic baseline and prevents narrow cells wrapping after '.'.
-            (Text(verbatim: formattedTemperature(value))
-                .font(.system(size: compact ? 34 : 29, weight: .bold, design: .rounded))
-             + Text(verbatim: "°")
-                .font(.system(size: compact ? 16 : 14, weight: .semibold, design: .rounded))
-                .foregroundColor(secondaryText))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-                .allowsTightening(true)
-                .frame(maxWidth: .infinity)
-            Text(verbatim: detail ?? " ")
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(secondaryText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-        }
-        .padding(.vertical, compact ? 8 : 12)
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 14))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
-        }
-    }
-
-    private func temperatureFocus(_ title: LocalizedStringKey,
-                                  value: Double?,
-                                  symbol: String,
-                                  detail: String? = nil,
-                                  compact: Bool) -> some View {
-        VStack(spacing: compact ? 8 : 10) {
-            Label(title, systemImage: symbol)
-                .font(.system(size: compact ? 17 : 20, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(verbatim: formattedTemperature(value))
-                    .font(.system(size: compact ? 62 : 88, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .minimumScaleFactor(0.7)
-                Text(verbatim: (data?.temperatureUnit ?? .celsius).symbol)
-                    .font(.system(size: compact ? 19 : 26, weight: .semibold, design: .rounded))
-                    .foregroundStyle(secondaryText)
-            }
-            if let detail {
-                Text(verbatim: detail)
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(secondaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 12)
-        .background(Color.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    /// Unplugged, the figure is what the battery supplies, not charging power.
-    private var powerTitle: LocalizedStringKey {
-        data?.externalConnected == false ? "Power" : "Charging power"
-    }
-
-    /// Worded by `ReadingWording`, so the window describes a reading the same way as
-    /// the widget and the live activity.
-    @ViewBuilder
-    private var powerCaption: some View {
-        if let source = data?.source {
-            Text(source.caption)
-        } else if let data, !data.externalConnected {
-            Text("On battery")
-        }
+    private func temperatureText(_ value: Double?, size: CGFloat) -> some View {
+        (Text(verbatim: formattedTemperature(value))
+            .font(.system(size: size, weight: .bold, design: .rounded))
+         + Text(verbatim: unitSymbol)
+            .font(.system(size: size * 0.55, weight: .semibold, design: .rounded)))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
     }
 
     private func formatted(_ value: Double?) -> String {
@@ -552,26 +172,6 @@ struct FloatingMeterTelemetryFrame: View {
         formatted(celsius.map { (data?.temperatureUnit ?? .celsius).value(fromCelsius: $0) })
     }
 
-
-    private var systemThermalTitle: LocalizedStringKey {
-        switch data?.systemThermalState {
-        case .nominal: return "Nominal"
-        case .fair: return "Fair"
-        case .serious: return "Serious"
-        case .critical: return "Critical"
-        case nil: return "—"
-        }
-    }
-
-    private var systemThermalSymbol: String {
-        switch data?.systemThermalState {
-        case .nominal: return "checkmark.circle.fill"
-        case .fair: return "thermometer.medium"
-        case .serious: return "thermometer.high"
-        case .critical: return "exclamationmark.triangle.fill"
-        case nil: return "thermometer.medium"
-        }
-    }
 
 }
 

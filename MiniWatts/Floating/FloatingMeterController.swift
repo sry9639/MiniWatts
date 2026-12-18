@@ -26,7 +26,6 @@ final class FloatingMeterController {
     private static let showTemperaturesKey = "floatingMeterShowTemperatures"
     private static let layoutKey = "floatingMeterLayout"
     private static let temperatureSelectionKey = "floatingMeterTemperatureSelection"
-    private static let narrowStripKey = "floatingMeterNarrowStrip"
 
     enum Status: Equatable {
         /// No PiP on this device.
@@ -75,18 +74,6 @@ final class FloatingMeterController {
         }
     }
 
-    /// Narrow strip mode: a tall, slim frame that parks against the left or
-    /// right edge in landscape instead of being hidden. A fully hidden PiP
-    /// window leaves only iOS's own black edge tab, which never shows the
-    /// frame's green/red status colour; a visible strip keeps the colour in
-    /// peripheral vision without covering the middle of the game.
-    var narrowStripMode: Bool {
-        didSet {
-            UserDefaults.standard.set(narrowStripMode, forKey: Self.narrowStripKey)
-            renderLatest()
-        }
-    }
-
     private(set) var latestData: FloatingMeterData?
     /// Whether the heat alert is currently tripped, so the frame can turn red
     /// when the window is pulled back out from the screen edge.
@@ -96,23 +83,16 @@ final class FloatingMeterController {
     private(set) var heatAlertEnabled = true
 
     var isRunning: Bool { status == .running || status == .starting }
-    var hasSelectedContent: Bool { narrowStripMode || showPower || showTemperatures }
+    var hasSelectedContent: Bool { true }
 
     /// The layer PiP draws from, hosted off screen by `RootView`.
     let layer = AVSampleBufferDisplayLayer()
 
-    /// PiP takes the frame's own dimensions as its aspect ratio. The standard
-    /// frame renders at 640×360, which gives the four compact temperature
-    /// columns enough layout room to keep decimal values on one line. The
-    /// narrow strip is 270×600 (9:20): slim enough to park at a landscape
-    /// screen edge, but not so extreme an aspect ratio that the system is
-    /// likely to clamp it back toward a video shape.
-    static let standardFrameSize = CGSize(width: 640, height: 360)
-    static let narrowStripFrameSize = CGSize(width: 270, height: 600)
-
-    var frameSize: CGSize {
-        narrowStripMode ? Self.narrowStripFrameSize : Self.standardFrameSize
-    }
+    /// PiP takes the frame's own dimensions as its aspect ratio. One line of
+    /// temperature text needs width, not height: 640×150 keeps the window a
+    /// short strip that can be pinched small and parked anywhere.
+    static let frameSize = CGSize(width: 640, height: 150)
+    var frameSize: CGSize { Self.frameSize }
 
     private var controller: AVPictureInPictureController?
     private var proxy: Proxy?
@@ -129,9 +109,10 @@ final class FloatingMeterController {
             .flatMap(FloatingMeterLayout.init(rawValue:)) ?? .together
         temperatureSelection = defaults.string(forKey: Self.temperatureSelectionKey)
             .flatMap(FloatingTemperatureSelection.init(rawValue:)) ?? .all
-        narrowStripMode = defaults.object(forKey: Self.narrowStripKey) as? Bool ?? true
         status = AVPictureInPictureController.isPictureInPictureSupported() ? .idle : .unsupported
         layer.videoGravity = .resizeAspect
+        layer.isOpaque = false
+        layer.backgroundColor = CGColor(red: 0, green: 0, blue: 0, alpha: 0)
     }
 
     // MARK: Frames
@@ -275,14 +256,13 @@ final class FloatingMeterController {
             layout: layout,
             temperatureSelection: temperatureSelection,
             heatAlertActive: heatAlertActive,
-            heatAlertEnabled: heatAlertEnabled,
-            narrowStrip: narrowStripMode
+            heatAlertEnabled: heatAlertEnabled
         )
         .frame(width: frameSize.width, height: frameSize.height)
         .environment(\.colorScheme, .dark)
         .environment(\.locale, .current))
         renderer.scale = 1
-        renderer.isOpaque = true
+        renderer.isOpaque = false
         guard let image = renderer.cgImage else { return nil }
 
         let pixels = CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
@@ -298,8 +278,9 @@ final class FloatingMeterController {
                               bitsPerComponent: 8,
                               bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
                               space: CGColorSpaceCreateDeviceRGB(),
-                              bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
+                              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
                                   | CGBitmapInfo.byteOrder32Little.rawValue)
+        drawn?.clear(CGRect(origin: .zero, size: pixels))
         drawn?.draw(image, in: CGRect(origin: .zero, size: pixels))
         CVPixelBufferUnlockBaseAddress(buffer, [])
         guard drawn != nil else { return nil }
@@ -409,13 +390,11 @@ final class FloatingMeterController {
     }
 }
 
-/// Heat alert for landscape gaming: while the floating meter is running (hidden
-/// at the screen edge, sampling once a second), watch the battery and SoC
-/// temperatures and, when either reaches its warning threshold, post a silent
-/// local notification. iOS shows it as a small banner at the top-center of the
-/// screen — visible in landscape, gone in a few seconds, nothing over the middle
-/// of the game. No sound, no vibration: the authorization request asks for
-/// `.alert` only, and the content carries no sound.
+/// Heat alert for landscape gaming: while the floating meter is running and
+/// sampling once a second, watch the battery and SoC temperatures. Crossing a
+/// threshold turns the floating text red — that is the alert. A silent local
+/// notification banner is available as an opt-in (default off); when enabled
+/// it carries no sound and asks for `.alert` permission only.
 ///
 /// Anti-spam is hysteresis plus a repeat cap: once tripped, the alert re-arms
 /// only after the battery falls 2 °C below its threshold and the SoC 5 °C below
@@ -426,6 +405,10 @@ final class HeatAlertController {
     private static let enabledKey = "heatAlertEnabled"
     private static let batteryThresholdKey = "heatAlertBatteryThreshold"
     private static let socThresholdKey = "heatAlertSoCThreshold"
+    /// New in v1.0.6 and deliberately a fresh key: earlier builds always posted
+    /// the banner, so there is no stored preference to inherit. Default off —
+    /// the red text is the alert unless the user turns the banner back on.
+    private static let bannerEnabledKey = "heatAlertBannerEnabledV2"
     private static let repeatInterval: TimeInterval = 120
     private static let batteryHysteresis: Double = 2
     private static let socHysteresis: Double = 5
@@ -449,10 +432,16 @@ final class HeatAlertController {
         didSet { UserDefaults.standard.set(socThreshold, forKey: Self.socThresholdKey) }
     }
 
+    var bannerEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(bannerEnabled, forKey: Self.bannerEnabledKey)
+            if bannerEnabled { requestAuthorization() }
+        }
+    }
+
     /// True from the moment a threshold is crossed until both temperatures have
-    /// fallen back through their hysteresis bands. Drives the floating meter's
-    /// solid red frame (green while normal), so the sliver left visible when
-    /// the window is hidden at the screen edge shows the state by colour.
+    /// fallen back through their hysteresis bands. Drives the floating text
+    /// turning red, so it never flickers at the boundary.
     private(set) var isAlerting = false
     private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
 
@@ -477,6 +466,7 @@ final class HeatAlertController {
             ? min(max(soc, Self.socThresholdRange.lowerBound),
                   Self.socThresholdRange.upperBound)
             : 85
+        bannerEnabled = defaults.object(forKey: Self.bannerEnabledKey) as? Bool ?? false
         // Without a delegate, iOS swallows the banner while MiniWatts itself is
         // in front — which is exactly where the threshold gets tested.
         UNUserNotificationCenter.current().delegate = presentationDelegate
@@ -519,7 +509,7 @@ final class HeatAlertController {
             let due = lastNotificationDate.map {
                 snapshot.date.timeIntervalSince($0) >= Self.repeatInterval
             } ?? true
-            if due {
+            if due, bannerEnabled {
                 lastNotificationDate = snapshot.date
                 postNotification(battery: batteryOver ? battery : nil,
                                  soc: socOver ? soc : nil)

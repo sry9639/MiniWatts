@@ -43,7 +43,6 @@ struct RootView: View {
                 heatAlert.evaluate(snapshot,
                                    isFloatingMeterRunning: floatingMeter.isRunning)
                 floatingMeter.render(snapshot: snapshot,
-                                     thermalState: monitor.thermal.state,
                                      temperatureUnit: monitor.temperatureUnit,
                                      heatAlertActive: heatAlert.isAlerting,
                                      heatAlertEnabled: heatAlert.isEnabled)

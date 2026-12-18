@@ -38,8 +38,7 @@ final class FloatingMeterController {
     /// PiP takes the frame's own dimensions as its aspect ratio. One line of
     /// temperature text needs width, not height: 640×150 keeps the window a
     /// short strip that can be pinched small and parked anywhere.
-    static let frameSize = CGSize(width: 640, height: 150)
-    var frameSize: CGSize { Self.frameSize }
+    var frameSize: CGSize { CGSize(width: 640, height: 150) }
 
     private var controller: AVPictureInPictureController?
     private var proxy: Proxy?
@@ -49,7 +48,6 @@ final class FloatingMeterController {
     private var hasPainted = false
 
     init() {
-        let defaults = UserDefaults.standard
         status = AVPictureInPictureController.isPictureInPictureSupported() ? .idle : .unsupported
         layer.videoGravity = .resizeAspect
         layer.isOpaque = false
